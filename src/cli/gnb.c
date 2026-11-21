@@ -590,7 +590,7 @@ void show_description() {
     printf("\n");
     printf("%s\n", GNB_BUILD_STRING);
 #ifdef __UNIX_LIKE_OS__
-    printf("Features: proxy utc-conf utc-conf-v1\n");
+    printf("Features: proxy utc-conf utc-conf-v1 utc-state-dir-v1\n");
 #else
     printf("Features: proxy\n");
 #endif

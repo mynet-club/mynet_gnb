@@ -428,7 +428,7 @@ int gnb_utc_attach(gnb_core_t *core, gnb_conf_t *conf) {
     }
 #ifndef _WIN32
     if (conf->conf_dir[0]) {
-        core->utc_service = gnb_utc_service_open(conf->conf_dir, conf->local_uuid,
+        core->utc_service = gnb_utc_service_open_split(conf->conf_dir, conf->utc_state_dir[0] ? conf->utc_state_dir : NULL, conf->local_uuid,
             conf->udp_socket_type | ((conf->universal_relay0 || conf->universal_relay1) ? GNB_UTC_UR_SERVER : 0) |
             (managed_required ? GNB_UTC_REQUIRED : 0));
         if (!core->utc_service) {

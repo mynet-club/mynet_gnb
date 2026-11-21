@@ -36,6 +36,7 @@ int check_listen_string(char *listen_string);
 void gnb_setup_listen_addr_port(char *listen_address6_string, uint16_t *port_ptr, char *sockaddress_string, int addr_type);
 
 #define SET_UTC_MANAGED                0x1000
+#define SET_UTC_STATE_DIR              0x1001
 #define GNB_OPT_INIT                   0x91
 
 #define SET_ADDR_SECURE                (GNB_OPT_INIT + 1)
@@ -280,6 +281,7 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
       { "daemon",    no_argument,   0, 'd' },
 
       { "utc-managed", no_argument, 0, SET_UTC_MANAGED },
+      { "utc-state-dir", required_argument, 0, SET_UTC_STATE_DIR },
       { "quiet",     no_argument,   0, 'q' },
       { "selftest",  no_argument,   0, 't' },
       { "verbose",   no_argument,   0, 'V' },
@@ -357,6 +359,13 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
         }
         switch (opt) {
         case SET_UTC_MANAGED:
+            gnb_utc_require_managed();
+            break;
+        case SET_UTC_STATE_DIR:
+            if (optarg[0] != '/' || strlen(optarg) >= sizeof(conf->utc_state_dir)) {
+                fprintf(stderr, "invalid --utc-state-dir\n"); exit(EXIT_FAILURE);
+            }
+            strcpy(conf->utc_state_dir, optarg);
             gnb_utc_require_managed();
             break;
         case 'c':
@@ -979,6 +988,7 @@ static void show_useage(int argc,char *argv[]) {
 
     printf("      --memory                      \"tiny\",\"small\",\"large\",\"huge\" default:\"tiny\"\n");
     printf("      --utc-managed                 require trusted prior UTC state (launcher assertion)\n");
+    printf("      --utc-state-dir DIR           use existing private durable UTC state directory\n");
     printf("      --ur0                         universal relay type 0 \"on\",\"off\" default:\"off\"\n");
     printf("      --ur1                         universal relay type 1 \"on\",\"off\" default:\"off\"\n");
     printf("      --pid-file                    pid file\n");

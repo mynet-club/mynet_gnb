@@ -93,8 +93,11 @@ static int append(char *b, size_t *used, const char *fmt, ...) {
     *used += (size_t)n; return 0;
 }
 #ifndef _WIN32
+static const char *file_directory(gnb_utc_service_t *s, const char *name) {
+    return (!strcmp(name, "utc.managed") || !strncmp(name, "utc.state.", 10) || !strcmp(name, "utc.lock")) ? s->state_directory : s->directory;
+}
 static int path(gnb_utc_service_t *s, const char *name, char out[GNB_UTC_PATH_MAX]) {
-    int n = snprintf(out, GNB_UTC_PATH_MAX, "%s/%s", s->directory, name);
+    int n = snprintf(out, GNB_UTC_PATH_MAX, "%s/%s", file_directory(s, name), name);
     return n < 0 || n >= GNB_UTC_PATH_MAX ? -1 : 0;
 }
 #endif
@@ -120,16 +123,28 @@ static int take_lock(gnb_utc_service_t *s) {
 #ifdef _WIN32
     (void)s; return -1;
 #else
-    char file[GNB_UTC_PATH_MAX]; struct stat st;
+    char file[GNB_UTC_PATH_MAX]; struct stat st, runtime_st, state_st;
     if (s->lock_fd >= 0) return 0;
-    if (path(s, "utc.lock", file)) return -1;
+    if (stat(s->directory, &runtime_st) || stat(s->state_directory, &state_st)) return -1;
+    if (runtime_st.st_dev != state_st.st_dev || runtime_st.st_ino != state_st.st_ino) {
+        if (snprintf(file, sizeof(file), "%s/utc.lock", s->directory) >= (int)sizeof(file)) return -1;
+        s->runtime_lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+        if (s->runtime_lock_fd < 0) return -1;
+        if (fstat(s->runtime_lock_fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+            (st.st_mode & 077) || flock(s->runtime_lock_fd, LOCK_EX | LOCK_NB)) goto lock_failure;
+    }
+    if (path(s, "utc.lock", file)) goto lock_failure;
     s->lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
-    if (s->lock_fd < 0) return -1;
+    if (s->lock_fd < 0) goto lock_failure;
     if (fstat(s->lock_fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
         (st.st_mode & 077) || flock(s->lock_fd, LOCK_EX | LOCK_NB)) {
-        close(s->lock_fd); s->lock_fd = -1; return -1;
+        close(s->lock_fd); s->lock_fd = -1; goto lock_failure;
     }
     return 0;
+lock_failure:
+    if (s->runtime_lock_fd >= 0) close(s->runtime_lock_fd);
+    s->runtime_lock_fd = -1;
+    return -1;
 #endif
 }
 /* Fault seam is absent from production builds; no environment bypass. */
@@ -157,7 +172,7 @@ static int write_file(gnb_utc_service_t *s, const char *name, const char *b) {
     }
     if (IO_EVENT(name, "after-write") || fsync(fd) || IO_EVENT(name, "after-fsync") ||
         rename(temporary, file) || IO_EVENT(name, "after-rename")) goto done;
-    dirfd = open(s->directory, O_RDONLY);
+    dirfd = open(file_directory(s, name), O_RDONLY);
     if (dirfd < 0) goto done;
     result = fsync(dirfd); close(dirfd);
     if (!result && IO_EVENT(name, "after-dirsync")) result = -1;
@@ -416,14 +431,26 @@ static int status(gnb_utc_service_t *s, char *buffer) {
 }
 
 gnb_utc_service_t *gnb_utc_service_open(const char *directory, uint64_t local_id, unsigned address_families) {
+    return gnb_utc_service_open_split(directory, NULL, local_id, address_families);
+}
+gnb_utc_service_t *gnb_utc_service_open_split(const char *directory, const char *state_directory, uint64_t local_id, unsigned address_families) {
     gnb_utc_service_t *s; char *buffer; int i, present = 0, recovered = 0;
     uint64_t best = 0; char selected_hash[129] = "";
-    if (!directory || strlen(directory) >= GNB_UTC_DIR_MAX || !local_id || !(address_families & 3u) || (address_families & ~(3u | GNB_UTC_UR_SERVER | GNB_UTC_REQUIRED))) return NULL;
+    if (!directory || strlen(directory) >= GNB_UTC_DIR_MAX || (state_directory && (state_directory[0] != '/' || strlen(state_directory) >= GNB_UTC_DIR_MAX)) || !local_id || !(address_families & 3u) || (address_families & ~(3u | GNB_UTC_UR_SERVER | GNB_UTC_REQUIRED))) return NULL;
+#ifndef _WIN32
+    if (state_directory) {
+        struct stat st;
+        if (lstat(state_directory, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) return NULL;
+        address_families |= GNB_UTC_REQUIRED;
+    }
+#else
+    if (state_directory) return NULL;
+#endif
     s = calloc(1, sizeof(*s)); buffer = malloc(GNB_UTC_TEXT_MAX);
     if (!s || !buffer) { free(s); free(buffer); return NULL; }
-    s->lock_fd = -1;
+    s->lock_fd = -1; s->runtime_lock_fd = -1;
     if (gnb_utc_init(&s->table)) { free(s); free(buffer); return NULL; }
-    strcpy(s->directory, directory); s->local_id = local_id; s->address_families = address_families & 3u; s->ur_server = !!(address_families & GNB_UTC_UR_SERVER); strcpy(s->reason, "NEVER_ENABLED");
+    strcpy(s->directory, directory); strcpy(s->state_directory, state_directory ? state_directory : directory); s->local_id = local_id; s->address_families = address_families & 3u; s->ur_server = !!(address_families & GNB_UTC_UR_SERVER); strcpy(s->reason, "NEVER_ENABLED");
 #ifndef _WIN32
     s->process_id = (uint64_t)getpid();
     { char file[GNB_UTC_PATH_MAX]; struct stat st; int existing = 0;
@@ -437,7 +464,7 @@ gnb_utc_service_t *gnb_utc_service_open(const char *directory, uint64_t local_id
        * write to the first poll that holds it; the disclose-only status
        * bootstraps the agent until then. */
       s->identity_pending = !existing;
-      if (existing && take_lock(s)) goto failure; }
+      if ((existing || state_directory) && take_lock(s)) goto failure; }
     { unsigned char random[16]; int fd = open("/dev/urandom", O_RDONLY);
       if (fd < 0) goto failure;
       if (read(fd, random, sizeof(random)) != sizeof(random)) { close(fd); goto failure; }
@@ -483,6 +510,7 @@ void gnb_utc_service_close(gnb_utc_service_t *s) {
     if (!s) return;
 #ifndef _WIN32
     if (s->lock_fd >= 0) close(s->lock_fd);
+    if (s->runtime_lock_fd >= 0) close(s->runtime_lock_fd);
 #endif
     gnb_utc_destroy(&s->table); free(s);
 }

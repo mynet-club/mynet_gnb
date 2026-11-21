@@ -89,6 +89,37 @@ int main(void) {
     conf(4, 4, 0); assert(poll(s) < 0); assert(action(s, 7) == GNB_UTC_BLOCK);
     conf(6, 6, 1); assert(!poll(s)); assert(action(s, 7) == GNB_UTC_FORWARD);
     gnb_utc_service_close(s);
+    {
+        char state[] = "/tmp/gnb-utc-state-XXXXXX", src[1200], dst[1200];
+        const char *files[] = {"utc.managed", "utc.state.0", "utc.state.1", "utc.state.2"};
+        size_t j;
+        assert(mkdtemp(state));
+        assert(!gnb_utc_service_open_split(directory, state, 42, 1));
+        for (j = 0; j < sizeof(files)/sizeof(files[0]); ++j) {
+            name(files[j], src); snprintf(dst, sizeof(dst), "%s/%s", state, files[j]);
+            assert(!rename(src, dst));
+        }
+        remove_file("utc.conf"); remove_file("utc.status"); remove_file("utc.identity");
+        remove_file("utc.lock"); assert(!rmdir(directory)); assert(!mkdir(directory, 0700));
+        s = gnb_utc_service_open_split(directory, state, 42, 1); assert(s);
+        assert(s->table.config_gen == 6); assert(action(s, 7) == GNB_UTC_BLOCK);
+        assert(!gnb_utc_service_open_split(directory, state, 42, 1));
+        {
+            gnb_utc_service_t *native = gnb_utc_service_open(directory, 42, 1);
+            assert(native); /* no legacy UTC artifacts in the rebuilt runtime */
+            conf(7, 7, 1); assert(poll(native) < 0);
+            assert(!strcmp(native->reason, "WRITER_CONFLICT"));
+            gnb_utc_service_close(native);
+            assert(!gnb_utc_service_open(directory, 42, 1));
+        }
+        conf(7, 7, 1); assert(!poll(s)); assert(action(s, 7) == GNB_UTC_FORWARD);
+        gnb_utc_service_close(s);
+        for (j = 0; j < sizeof(files)/sizeof(files[0]); ++j) {
+            name(files[j], dst); snprintf(src, sizeof(src), "%s/%s", state, files[j]);
+            assert(!rename(src, dst));
+        }
+        snprintf(src, sizeof(src), "%s/utc.lock", state); assert(!unlink(src)); assert(!rmdir(state));
+    }
     for (i = 0; i < 3; ++i) { snprintf(file, sizeof(file), "utc.state.%d", i); write_text(file, "bad\n"); }
     write_text("utc.managed", "corrupt\n");
     assert(!gnb_utc_service_open(directory, 42, 1)); /* no trusted state remains */
