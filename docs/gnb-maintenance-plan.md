@@ -18,15 +18,15 @@
 
 ## 二、版本映射
 
-### 当前主线（1.6.9，2026-11-18 同步）
+### 当前主线（1.6.9，2026-11-26 对齐 `b6eaa21854c9`）
 
 ```text
 作者仓库：opengnb/opengnb
-作者版本：1.6.9（hot restart、动态日志、若干安全修复）
-作者 commit：e6f876efae49（单提交压在 1.6.8 之上；截至同步日未打 tag，按 SHA 钉定）
+作者版本：1.6.9（hot restart、动态日志、若干安全修复 + worker 队列块 640B / 队列参数拼写修复）
+作者 commit：b6eaa21854c9（在 e6f876efae49 之上单提交 bugfix；未打新 tag，按 SHA 钉定）
 协议版本：仍 1.6.0，与 1.6.8 线上兼容
-本地纯源码同步提交：sync/ver1.6.9 分支第一个提交
-重挂提交：同分支第二个提交（proxy + UTC 挂接按 1.6.9 结构重放）
+本地纯源码同步提交：6d882dc（对应 e6f876efae49）
+上游对齐提交：本批对齐 b6eaa21854c9（gnb_worker_queue_data.h 640B + gnb_argv.c 拼写修复；保留 gnb_primary_worker.c 超限 GNB_LOG1 诊断日志）
 ```
 
 同步口径：上游文件整体取作者成稿（不再保留 1.6.8-dev WIP 残留）；README.md 与
