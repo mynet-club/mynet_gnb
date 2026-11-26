@@ -41,8 +41,9 @@ typedef struct _gnb_worker_queue_data_t {
 } gnb_worker_queue_data_t;
 
 //这个块不能太大，在嵌入设备上，这里是占用内存的大头
+// push_addr 线上 500B（入队需 52-4+500=548B），post_addr 444B（入队 492B），512B 会导致 push_addr 静默丢弃
 #define GNB_NODE_WORKER_QUEUE_BLOCK_SIZE          512
-#define GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE         512
-#define GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE 512
+#define GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE         768
+#define GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE 768
 
 #endif
