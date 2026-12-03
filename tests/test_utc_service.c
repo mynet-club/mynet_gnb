@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 static char directory[1024];
 static void name(const char *suffix, char file[1200]) { snprintf(file, 1200, "%s/%s", directory, suffix); }
@@ -47,6 +48,7 @@ int main(void) {
         assert(strstr(first, s->boot_id) && !strstr(first, other->boot_id));
         gnb_utc_service_close(other);
     }
+    assert(s->lock_fd >= 0 && (fcntl(s->lock_fd, F_GETFD) & FD_CLOEXEC));
     assert(!gnb_utc_service_open(directory, 42, 1)); /* exclusive managed writer */
     assert(action(s, 7) == GNB_UTC_FORWARD); assert(action(s, 9) == GNB_UTC_NATIVE);
     assert(gnb_utc_service_has_state(directory) == 1);
@@ -102,6 +104,8 @@ int main(void) {
         remove_file("utc.conf"); remove_file("utc.status"); remove_file("utc.identity");
         remove_file("utc.lock"); assert(!rmdir(directory)); assert(!mkdir(directory, 0700));
         s = gnb_utc_service_open_split(directory, state, 42, 1); assert(s);
+        assert(s->lock_fd >= 0 && (fcntl(s->lock_fd, F_GETFD) & FD_CLOEXEC));
+        assert(s->runtime_lock_fd >= 0 && (fcntl(s->runtime_lock_fd, F_GETFD) & FD_CLOEXEC));
         assert(s->table.config_gen == 6); assert(action(s, 7) == GNB_UTC_BLOCK);
         assert(!gnb_utc_service_open_split(directory, state, 42, 1));
         {

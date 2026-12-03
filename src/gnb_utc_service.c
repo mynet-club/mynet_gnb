@@ -128,13 +128,13 @@ static int take_lock(gnb_utc_service_t *s) {
     if (stat(s->directory, &runtime_st) || stat(s->state_directory, &state_st)) return -1;
     if (runtime_st.st_dev != state_st.st_dev || runtime_st.st_ino != state_st.st_ino) {
         if (snprintf(file, sizeof(file), "%s/utc.lock", s->directory) >= (int)sizeof(file)) return -1;
-        s->runtime_lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+        s->runtime_lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (s->runtime_lock_fd < 0) return -1;
         if (fstat(s->runtime_lock_fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
             (st.st_mode & 077) || flock(s->runtime_lock_fd, LOCK_EX | LOCK_NB)) goto lock_failure;
     }
     if (path(s, "utc.lock", file)) goto lock_failure;
-    s->lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    s->lock_fd = open(file, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (s->lock_fd < 0) goto lock_failure;
     if (fstat(s->lock_fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
         (st.st_mode & 077) || flock(s->lock_fd, LOCK_EX | LOCK_NB)) {
