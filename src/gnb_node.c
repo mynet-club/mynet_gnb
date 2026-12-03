@@ -169,8 +169,8 @@ void gnb_add_routenode_ring(gnb_core_t *gnb_core, gnb_hash32_map_t *node_ring_ma
 
 gnb_node_t* gnb_select_route4_node(gnb_core_t *gnb_core, uint32_t dst_ip_int) {
     int i;
-    char ip_string[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &dst_ip_int, ip_string, INET_ADDRSTRLEN);
+    //char ip_string[INET_ADDRSTRLEN];
+    //inet_ntop(AF_INET, &dst_ip_int, ip_string, INET_ADDRSTRLEN);
     gnb_node_t *node=NULL;
     gnb_node_ring_t *node_ring;
     uint32_t dsp_ip_key = dst_ip_int;
@@ -566,6 +566,12 @@ finish:
 int gnb_p2p_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
     int ret;
+    gnb_address_list_t *static_address_list;
+    if ( node->type & GNB_NODE_TYPE_STATIC_FWD ) {
+        static_address_list  = (gnb_address_list_t *)&node->static_address_block;
+        gnb_send_to_address(gnb_core, &static_address_list->array[0], payload);
+        goto finish;
+    }
     // gnb_core->conf->udp_socket_type 默认是 GNB_ADDR_TYPE_IPV4 | GNB_ADDR_TYPE_IPV6;
     if ( GNB_ADDR_TYPE_IPV4 == gnb_core->conf->udp_socket_type ) {
         goto send_by_ipv4;
