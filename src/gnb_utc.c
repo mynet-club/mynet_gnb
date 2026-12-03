@@ -128,7 +128,15 @@ int gnb_utc_apply(gnb_utc_table_t *t, uint64_t gen,
             continue;
         }
         if (p[i].pair_id != t->entries[j].policy.pair_id) {
-            result = GNB_UTC_CONFLICT; goto done;
+            /* A revoked/disconnected pair_id is an immutable tombstone; reconnecting
+             * the same peer allocates a fresh pair_id. Allow the transition on a
+             * strictly newer config_gen only after the old pair is fenced
+             * (DIRECT or blocked), preserving fence-first isolation. */
+            if (gen == t->config_gen ||
+                (t->entries[j].policy.mode != GNB_UTC_DIRECT && !t->entries[j].blocked)) {
+                result = GNB_UTC_CONFLICT; goto done;
+            }
+            continue;
         }
         if (p[i].pair_gen < t->entries[j].policy.pair_gen) {
             result = GNB_UTC_REWIND; goto done;
@@ -175,7 +183,8 @@ int gnb_utc_apply(gnb_utc_table_t *t, uint64_t gen,
         if (j == t->count) {
             ++t->count;
             t->entries[j].blocked = 0;
-        } else if (p[i].pair_gen > t->entries[j].policy.pair_gen) {
+        } else if (p[i].pair_id != t->entries[j].policy.pair_id ||
+                   p[i].pair_gen > t->entries[j].policy.pair_gen) {
             t->entries[j].blocked = 0;
         }
         /* A renewal updates the policy but never clears a latched block; only

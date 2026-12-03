@@ -115,8 +115,31 @@ static void concurrent_snapshots(void) {
     for (i = 0; i < 3; ++i) assert(!pthread_join(threads[i], NULL));
     gnb_utc_destroy(&t);
 }
+static void pair_id_rotation_after_fence(void) {
+    gnb_utc_table_t t;
+    gnb_utc_policy_t p = policy(1);
+    gnb_utc_endpoint_t e;
+    assert(!gnb_utc_init(&t));
+    assert(!gnb_utc_apply(&t, 1, &p, 1));
+    /* Changing pair_id while old pair is still actively exporting must fail. */
+    p.pair_id = 999;
+    assert(gnb_utc_apply(&t, 2, &p, 1) == GNB_UTC_CONFLICT);
+    /* Fence old pair to DIRECT first, then reconnect with a fresh pair_id. */
+    p = policy(1);
+    p.mode = GNB_UTC_DIRECT; p.expires_at = p.deadline_tick = 0;
+    memset(&p.endpoint, 0, sizeof(p.endpoint)); p.pair_gen++;
+    assert(!gnb_utc_apply(&t, 2, &p, 1));
+    assert(gnb_utc_route(&t, 1, 1, 1, &e) == GNB_UTC_NATIVE);
+    p = policy(1);
+    p.pair_id = 999; p.pair_gen = 1;
+    assert(gnb_utc_apply(&t, 2, &p, 1) == GNB_UTC_CONFLICT); /* same config_gen */
+    assert(!gnb_utc_apply(&t, 3, &p, 1));
+    assert(gnb_utc_route(&t, 1, 1, 1, &e) == GNB_UTC_FORWARD);
+    gnb_utc_destroy(&t);
+}
 int main(void) {
     lifecycle(); atomicity_and_capacity(); ipv6(); concurrent_snapshots();
+    pair_id_rotation_after_fence();
     puts("UTC policy lifecycle, isolation, atomicity, capacity and IPv6: PASS");
     return 0;
 }
