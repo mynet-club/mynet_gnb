@@ -272,9 +272,7 @@ static int open_tun_wintun(gnb_core_t *gnb_core) {
     DWORD status6 = set_addr6(gnb_core);
     if(0 != status6)
     {
-        WintunCloseAdapter(tun_wintun_ctx->adapter_handle);
-        tun_wintun_ctx->adapter_handle = NULL;
-        return status6;
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Warning: IPv6 address skipped (status6=%ld), continuing with IPv4 only\n", status6);
     }
     WINTUN_SESSION_HANDLE Session = WintunStartSession(tun_wintun_ctx->adapter_handle, WINTUN_RING_CAPACITY);
     if (!Session)
