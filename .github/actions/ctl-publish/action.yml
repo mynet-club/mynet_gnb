@@ -15,6 +15,10 @@ inputs:
     description: 待上传的生产包目录
     required: false
     default: .release/production
+  signatures_file:
+    description: 可选：预生成的 Ed25519 signatures.txt 文件路径（每行格式：<sig>  <filename>）
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -25,6 +29,7 @@ runs:
         CTL_TOKEN: ${{ inputs.token }}
         CTL_BASE: ${{ inputs.base_url }}
         SRC_DIR: ${{ inputs.dir }}
+        SIG_FILE: ${{ inputs.signatures_file }}
         REF_NAME: ${{ github.ref_name }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
@@ -60,8 +65,8 @@ runs:
         # 「The is stable field must be true or false」打回。模型侧是 boolean cast
         # （Models/Release.php:24），"0"/"1" 落到库里正好是 false/true。
         case "$REF_NAME" in
-          *-*) IS_STABLE=0 ;;
-          *)   IS_STABLE=1 ;;
+          *-*) IS_STABLE=0; CHANNEL=beta ;;
+          *)   IS_STABLE=1; CHANNEL=stable ;;
         esac
 
         # 幂等判定（必须先于上传）：releases 表有
@@ -215,12 +220,20 @@ runs:
           # Accept: application/json 不是装饰：实测不带它时 ctl 的校验失败按 web 请求处理，
           # 回 302 + 一段「Redirecting to https://ctl.mynet.club」HTML，日志里只剩一个
           # 看不出原因的 302；带上它才回 422 + JSON 错误字段（今天拿真 token 实测过）。
+          sig_args=()
+          if [ -n "${SIG_FILE:-}" ] && [ -f "${SIG_FILE}" ]; then
+            sig="$(awk -v f="$name" '$2==f {print $1; exit}' "${SIG_FILE}")"
+            if [ -n "$sig" ]; then
+              sig_args=(-F "signature=${sig}")
+            fi
+          fi
           if ! resp="$(curl -sS --max-time 300 --retry 2 \
                         -H "Authorization: Bearer ${CTL_TOKEN}" \
                         -H 'Accept: application/json' \
                         -F product=gnb -F "version=${version}" -F "platform=${platform}" -F "arch=${arch}" \
-                        -F "is_stable=${IS_STABLE}" \
+                        -F "channel=${CHANNEL}" -F "is_stable=${IS_STABLE}" \
                         -F "changelog=GitHub Actions ${REF_NAME} (${RUN_URL})" \
+                        "${sig_args[@]}" \
                         -F "file=@${f}" \
                         -w $'\n%{http_code}' \
                         "${CTL_BASE}/api/v2/releases")"; then
