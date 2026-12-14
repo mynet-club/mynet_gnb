@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, mynet-build]
     timeout-minutes: 5
     outputs:
       channels: ${{ steps.pick.outputs.channels }}
@@ -63,7 +63,7 @@ jobs:
   build:
     needs: plan
     name: OpenWrt ${{ matrix.sdk.series }} ${{ matrix.arch }} (${{ matrix.channel }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, mynet-build]
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -96,13 +96,6 @@ jobs:
         arch: [arm64, amd64, mipsel, mips, armv7]
 
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
-            "$AGENT_TOOLSDIRECTORY" || true
-          df -h
-
       - name: Checkout tooling
         uses: actions/checkout@v4
         with:
@@ -125,6 +118,10 @@ jobs:
         # 而不是占着 runner 到 job 默认的 6 小时；成因见 build_linux.yml 的注释。
         timeout-minutes: 8
         run: |
+          if command -v make >/dev/null 2>&1 && command -v wget >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 && command -v file >/dev/null 2>&1; then
+            echo "Build dependencies already installed on self-hosted runner"
+            exit 0
+          fi
           APT_OPTS="-o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
           sudo apt-get $APT_OPTS update -qq </dev/null
           sudo apt-get $APT_OPTS install -y build-essential wget zstd tar file
@@ -168,12 +165,16 @@ jobs:
           echo "sdk_libc=$3"    >> "$GITHUB_OUTPUT"
           echo "pkg_arch=$4"    >> "$GITHUB_OUTPUT"
 
-      - name: Cache OpenWrt SDK ${{ matrix.sdk.version }} / ${{ matrix.arch }}
+      - name: Check preinstalled OpenWrt SDK ${{ matrix.sdk.version }} / ${{ matrix.arch }}
         id: sdk_cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}
-          key: openwrt-sdk-${{ matrix.sdk.version }}-${{ steps.sdk.outputs.sdk_name }}-gcc${{ matrix.sdk.gcc }}-v1
+        run: |
+          SDK_DIR="/opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
+          if [ -d "$SDK_DIR/staging_dir" ]; then
+            echo "Reusing preinstalled SDK at $SDK_DIR"
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Download and extract OpenWrt SDK
         if: steps.sdk_cache.outputs.cache-hit != 'true'
@@ -182,12 +183,12 @@ jobs:
           SDK_FILE="openwrt-sdk-${{ matrix.sdk.version }}-${{ steps.sdk.outputs.sdk_name }}_gcc-${{ matrix.sdk.gcc }}_${{ steps.sdk.outputs.sdk_libc }}.Linux-x86_64.${{ matrix.sdk.ext }}"
           SDK_URL="https://downloads.openwrt.org/releases/${{ matrix.sdk.version }}/targets/${{ steps.sdk.outputs.sdk_target }}/${SDK_FILE}"
           echo "Downloading SDK: $SDK_URL"
-          wget -q --show-progress -T 30 -t 3 -O "/tmp/${SDK_FILE}" "$SDK_URL"
+          wget -q --show-progress -T 30 -t 3 -O "/tmp/${SDK_FILE}.$$" "$SDK_URL"
           mkdir -p "/opt/openwrt-sdk/${{ matrix.sdk.version }}"
           cd "/opt/openwrt-sdk/${{ matrix.sdk.version }}"
           case "${{ matrix.sdk.ext }}" in
-            tar.zst) tar --use-compress-program=unzstd -xf "/tmp/${SDK_FILE}" ;;
-            tar.xz)  tar -xJf "/tmp/${SDK_FILE}" ;;
+            tar.zst) tar --use-compress-program=unzstd -xf "/tmp/${SDK_FILE}.$$" ;;
+            tar.xz)  tar -xJf "/tmp/${SDK_FILE}.$$" ;;
             *) echo "unsupported ext ${{ matrix.sdk.ext }}" >&2; exit 1 ;;
           esac
           EXTRACTED=$(ls -d openwrt-sdk-* 2>/dev/null | head -1)
@@ -197,7 +198,7 @@ jobs:
             exit 1
           fi
           mv "$EXTRACTED" "${{ steps.sdk.outputs.sdk_name }}"
-          rm -f "/tmp/${SDK_FILE}"
+          rm -f "/tmp/${SDK_FILE}.$$"
           echo "SDK ready at: /opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
 
       - name: Find SDK toolchain GCC
@@ -247,7 +248,7 @@ jobs:
           dest="$RUNNER_TEMP/zlib-$arch"
           rm -rf "$dest"; mkdir -p "$dest/obj" "$dest/usr/lib"
           for src in libs/zlib/*.c; do
-            "$CC" -O2 -Ilibs/zlib -c "$src" -o "$dest/obj/$(basename "$src" .c).o"
+            "$CC" -O2 -DNO_GZIP=1 -Ilibs/zlib -c "$src" -o "$dest/obj/$(basename "$src" .c).o"
           done
           "$AR" rcs "$dest/usr/lib/libz.a" "$dest/obj/"*.o
           if [ ! -f "$dest/usr/lib/libz.a" ]; then
@@ -309,7 +310,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, mynet-build]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
