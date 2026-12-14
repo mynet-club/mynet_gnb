@@ -93,7 +93,8 @@ jobs:
         # Resolve SDK profile 那段的两套设备侧词表。
         # armv7-sf (mxs/generic) 未列入：i.MX28 等无 VFP 设备较罕见，且 OpenWrt 24.10
         # 可能已放弃该 target。旧的 mipsel-sf 是我们自造的名，不在 ctl 词表里。
-        arch: [arm64, amd64, mipsel, mips, armv7]
+        # 当前聚焦 arm64 (armsr/armv8) 与 amd64 (x86/64)，直接复用编译机预装 SDK
+        arch: [arm64, amd64]
 
     steps:
       - name: Checkout tooling
