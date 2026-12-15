@@ -383,6 +383,12 @@ static void identity_lifecycle(void) {
     write_text(dir, "utc.conf", text);
     assert(!poll(s));
     identity_matches(dir, s); /* stamped by the first poll holding the lock */
+    assert(!unlink(file));
+    assert(!poll(s));
+    identity_matches(dir, s); /* repair without restarting or editing config */
+    assert(!chmod(file, 0644));
+    assert(!poll(s));
+    identity_matches(dir, s);
     gnb_utc_service_close(s);
 
     s = gnb_utc_service_open(dir, 42, 1); assert(s);

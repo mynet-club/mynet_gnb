@@ -262,6 +262,8 @@ static int hub_peer_policy(const gnb_utc_hub_peer_t *peer, uint64_t now, uint64_
     }
     return 0;
 }
+enum { CONFIG_LOCAL_ID_MISMATCH = -101, CONFIG_IDENTITY_MISMATCH = -102 };
+
 /* utc-v2 is the Hub projection of one whole node: every peer in the file is
  * applied and a peer dropped from it is blocked exactly like a v1 omission.
  * The projection must be bound to this running service (boot/PID) and this
@@ -277,8 +279,9 @@ static int config_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
     size_t i, j, count, current_count = 0;
     uint64_t now = time(NULL), tick = ticks();
     if (gnb_utc_hub_parse(text, strlen(text), &projection, error, sizeof(error))) return -1;
-    if (projection.local_id != s->local_id || strcmp(projection.boot_id, s->boot_id) ||
-        projection.process_id != s->process_id) return -1;
+    if (projection.local_id != s->local_id) return CONFIG_LOCAL_ID_MISMATCH;
+    if (strcmp(projection.boot_id, s->boot_id) || projection.process_id != s->process_id)
+        return CONFIG_IDENTITY_MISMATCH;
     strcpy(scope, projection.scope); strcpy(instance, projection.instance);
     if (s->managed && (strcmp(s->scope, scope) || strcmp(s->instance, instance))) return GNB_UTC_SCOPE;
     for (i = 0; i < projection.count; ++i) {
@@ -463,7 +466,6 @@ gnb_utc_service_t *gnb_utc_service_open_split(const char *directory, const char 
        * lock holder may stamp it. Cores that have not won the lock defer the
        * write to the first poll that holds it; the disclose-only status
        * bootstraps the agent until then. */
-      s->identity_pending = !existing;
       if ((existing || state_directory) && take_lock(s)) goto failure; }
     { unsigned char random[16]; int fd = open("/dev/urandom", O_RDONLY);
       if (fd < 0) goto failure;
@@ -496,9 +498,6 @@ gnb_utc_service_t *gnb_utc_service_open_split(const char *directory, const char 
             if (s->table.entries[j].policy.mode == GNB_UTC_EXPORT) goto failure;
     }
     if (recovered) { s->managed = 1; strcpy(s->reason, "RECOVERED_BLOCKED"); }
-#ifndef _WIN32
-    if (s->lock_fd >= 0) update_identity(s, buffer);
-#endif
     free(buffer);
     gnb_utc_service_poll(s); /* Invalid initial config must not become default direct. */
     if (!s->managed && strcmp(s->reason, "NEVER_ENABLED")) { gnb_utc_service_close(s); return NULL; }
@@ -529,12 +528,6 @@ int gnb_utc_service_poll(gnb_utc_service_t *s) {
     if (r != 1 && take_lock(s)) {
         strcpy(s->reason, "WRITER_CONFLICT"); free(buffer); return -1;
     }
-    if (r != 1 && s->identity_pending) {
-        /* This core just became the authoritative writer: stamp the identity
-         * the agent binds to, superseding any never-enabled peer's status. */
-        char *scratch = malloc(GNB_UTC_TEXT_MAX);
-        if (scratch) { update_identity(s, scratch); free(scratch); s->identity_pending = 0; }
-    }
     if (r == 1) {
         if (s->managed) { block_exports(&s->table); strcpy(s->reason, "CONFIG_MISSING"); }
         else {
@@ -548,7 +541,10 @@ int gnb_utc_service_poll(gnb_utc_service_t *s) {
     }
     if (r) { strcpy(s->reason, "CONFIG_INVALID"); goto report; }
     hash(buffer, digest);
-    if (!strcmp(digest, s->config_hash)) { result = 0; goto report; }
+    if (!strcmp(digest, s->config_hash)) {
+        /* A rejected edit has been reverted. Per-peer blocks are unchanged. */
+        strcpy(s->reason, "APPLIED"); result = 0; goto report;
+    }
     if (gnb_utc_init(&candidate)) { strcpy(s->reason, "RESOURCE_EXHAUSTED"); goto report; }
     copy_table(&candidate, &s->table);
     r = config(s, buffer, &candidate, scope, instance);
@@ -559,10 +555,13 @@ int gnb_utc_service_poll(gnb_utc_service_t *s) {
         else if (r == GNB_UTC_CAPACITY) reason = "CAPACITY_EXCEEDED";
         else if (r == GNB_UTC_UNSUPPORTED) reason = "UNSUPPORTED";
         else if (r == GNB_UTC_SCOPE) reason = "SCOPE_MISMATCH";
+        else if (r == CONFIG_LOCAL_ID_MISMATCH) reason = "LOCAL_ID_MISMATCH";
+        else if (r == CONFIG_IDENTITY_MISMATCH) reason = "IDENTITY_MISMATCH";
         strcpy(s->reason, reason); gnb_utc_destroy(&candidate); goto report;
     }
     if (candidate.config_gen == s->table.config_gen) {
-        strcpy(s->config_hash, digest); result = 0; gnb_utc_destroy(&candidate); goto report;
+        strcpy(s->config_hash, digest); strcpy(s->reason, "APPLIED");
+        result = 0; gnb_utc_destroy(&candidate); goto report;
     }
     if (take_lock(s)) { strcpy(s->reason, "WRITER_CONFLICT"); gnb_utc_destroy(&candidate); goto report; }
     strcpy(s->scope, scope); strcpy(s->instance, instance);
@@ -588,6 +587,9 @@ int gnb_utc_service_poll(gnb_utc_service_t *s) {
     s->managed = 1; s->fault = 0; strcpy(s->config_hash, digest); strcpy(s->reason, "APPLIED"); result = 0;
     gnb_utc_destroy(&candidate);
 report:
+    /* Only the lock holder publishes identity. Retry transient failures and
+     * repair a lost runtime file even if the projection has not changed. */
+    if (s->lock_fd >= 0) update_identity(s, buffer);
     if (status(s, buffer)) { strcpy(s->reason, "STATUS_FAILED"); result = -1; }
     free(buffer); return result;
 }

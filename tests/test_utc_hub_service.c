@@ -123,15 +123,15 @@ int main(void) {
     peer_row(row, sizeof(row), 7, 8, 2, 1, 2, 2, expires, 4, address4, 9555, 0);
     v2_text(text, sizeof(text), "hub.scope", "hub-instance", 42, 2, "00000000000000000000000000000000",
             s->process_id, 3, row);
-    rejected(s, text, "CONFIG_INVALID", 9000);
+    rejected(s, text, "IDENTITY_MISMATCH", 9000);
 
     peer_row(row, sizeof(row), 7, 8, 2, 1, 2, 2, expires, 4, address4, 9555, 0);
     v2_text(text, sizeof(text), "hub.scope", "hub-instance", 42, 2, boot, s->process_id + 1, 3, row);
-    rejected(s, text, "CONFIG_INVALID", 9000);
+    rejected(s, text, "IDENTITY_MISMATCH", 9000);
 
     peer_row(row, sizeof(row), 7, 8, 2, 1, 2, 2, expires, 4, address4, 9555, 0);
     v2_text(text, sizeof(text), "hub.scope", "hub-instance", 43, 2, boot, s->process_id, 3, row);
-    rejected(s, text, "CONFIG_INVALID", 9000);
+    rejected(s, text, "LOCAL_ID_MISMATCH", 9000);
 
     v2_text(text, sizeof(text), "other.scope", "hub-instance", 42, 2, boot, s->process_id, 3, row);
     rejected(s, text, "SCOPE_MISMATCH", 9000);
@@ -243,6 +243,39 @@ int main(void) {
     rejected(s, text, "CONFIG_INVALID", 14001);
     gnb_utc_service_close(s);
     cleanup(directory);
+
+    /* Agent lease_sync bootstraps an empty header from NEVER_ENABLED, then
+     * binds an A-D loopback listener. A restart needs a fresh identity and
+     * pair generation; stale projections cannot reactivate recovered routes. */
+    fresh_directory(template, sizeof(template));
+    s = gnb_utc_service_open(directory, 42, 1); assert(s);
+    status_contains(" NEVER_ENABLED ");
+    v2_text(text, sizeof(text), "hub.scope", "hub-instance", 42, 1,
+            s->boot_id, s->process_id, 3, "");
+    write_text("utc.conf", text); assert(!poll(s)); status_gen(s, 1);
+    assert(!s->table.count && s->managed);
+    peer_row(row, sizeof(row), 7, 8, 1, 2, 1, 1, expires, 4,
+             "00000000000000000000ffff7f000001", 14001, 0);
+    v2_text(good, sizeof(good), "hub.scope", "hub-instance", 42, 2,
+            s->boot_id, s->process_id, 3, row);
+    write_text("utc.conf", good); assert(!poll(s));
+    assert(route(s, 7, &endpoint) == GNB_UTC_FORWARD && endpoint.port == 14001);
+    rejected(s, "utc-v2 bad\n", "CONFIG_INVALID", 14001);
+    write_text("utc.conf", good); assert(!poll(s));
+    status_contains(" APPLIED "); assert(!strcmp(s->reason, "APPLIED"));
+    gnb_utc_service_close(s);
+    s = gnb_utc_service_open(directory, 42, 1); assert(s);
+    status_contains(" IDENTITY_MISMATCH ");
+    assert(route(s, 7, &endpoint) == GNB_UTC_BLOCK);
+    peer_row(row, sizeof(row), 7, 8, 2, 2, 2, 2, expires, 4,
+             "00000000000000000000ffff7f000001", 14001, 0);
+    v2_text(good, sizeof(good), "hub.scope", "hub-instance", 42, 3,
+            s->boot_id, s->process_id, 3, row);
+    write_text("utc.conf", good); assert(!poll(s)); status_gen(s, 3);
+    assert(route(s, 7, &endpoint) == GNB_UTC_FORWARD && endpoint.port == 14001);
+    gnb_utc_service_close(s);
+    cleanup(directory);
+    puts("PASS Agent utc-v2 empty bootstrap, loopback activation and restart rebind");
 
     /* Export peers need a locally enabled family; a v2 cannot bypass it. */
     fresh_directory(template, sizeof(template));
