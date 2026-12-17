@@ -166,46 +166,79 @@ jobs:
           echo "sdk_libc=$3"    >> "$GITHUB_OUTPUT"
           echo "pkg_arch=$4"    >> "$GITHUB_OUTPUT"
 
-      - name: Check preinstalled OpenWrt SDK ${{ matrix.sdk.version }} / ${{ matrix.arch }}
+      - name: Check preinstalled or cached OpenWrt SDK ${{ matrix.sdk.version }} / ${{ matrix.arch }}
         id: sdk_cache
         run: |
-          SDK_DIR="/opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
-          if [ -d "$SDK_DIR/staging_dir" ]; then
-            echo "Reusing preinstalled SDK at $SDK_DIR"
+          PREINSTALLED="/opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
+          CACHED="${HOME}/.cache/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
+          if [ -d "$PREINSTALLED/staging_dir" ]; then
+            echo "Reusing preinstalled SDK at $PREINSTALLED"
+            echo "SDK_DIR=$PREINSTALLED" >> "$GITHUB_ENV"
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          elif [ -d "$CACHED/staging_dir" ]; then
+            echo "Reusing cached SDK at $CACHED"
+            echo "SDK_DIR=$CACHED" >> "$GITHUB_ENV"
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download and extract OpenWrt SDK
+      - name: Download and extract OpenWrt SDK (isolated + runner cache)
         if: steps.sdk_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           SDK_FILE="openwrt-sdk-${{ matrix.sdk.version }}-${{ steps.sdk.outputs.sdk_name }}_gcc-${{ matrix.sdk.gcc }}_${{ steps.sdk.outputs.sdk_libc }}.Linux-x86_64.${{ matrix.sdk.ext }}"
           SDK_URL="https://downloads.openwrt.org/releases/${{ matrix.sdk.version }}/targets/${{ steps.sdk.outputs.sdk_target }}/${SDK_FILE}"
+          CACHE_ROOT="${HOME}/.cache/openwrt-sdk/${{ matrix.sdk.version }}"
+          CACHE_DEST="${CACHE_ROOT}/${{ steps.sdk.outputs.sdk_name }}"
+          if mkdir -p "$CACHE_ROOT" 2>/dev/null && [ -w "$CACHE_ROOT" ]; then
+            STAGE="${CACHE_ROOT}/.staging-${{ steps.sdk.outputs.sdk_name }}.$$"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            EXTRACT_DIR="$STAGE"
+            USE_CACHE=1
+          else
+            EXTRACT_DIR="$RUNNER_TEMP/openwrt-sdk-${{ matrix.sdk.version }}-${{ steps.sdk.outputs.sdk_name }}"
+            rm -rf "$EXTRACT_DIR"
+            mkdir -p "$EXTRACT_DIR"
+            USE_CACHE=0
+          fi
+          ARCHIVE="$RUNNER_TEMP/${SDK_FILE}"
           echo "Downloading SDK: $SDK_URL"
-          wget -q --show-progress -T 30 -t 3 -O "/tmp/${SDK_FILE}.$$" "$SDK_URL"
-          mkdir -p "/opt/openwrt-sdk/${{ matrix.sdk.version }}"
-          cd "/opt/openwrt-sdk/${{ matrix.sdk.version }}"
+          wget -q --tries=3 --timeout=60 --waitretry=5 -O "$ARCHIVE" "$SDK_URL"
           case "${{ matrix.sdk.ext }}" in
-            tar.zst) tar --use-compress-program=unzstd -xf "/tmp/${SDK_FILE}.$$" ;;
-            tar.xz)  tar -xJf "/tmp/${SDK_FILE}.$$" ;;
+            tar.zst) tar --use-compress-program=unzstd -xf "$ARCHIVE" --strip-components=1 -C "$EXTRACT_DIR" ;;
+            tar.xz)  tar -xJf "$ARCHIVE" --strip-components=1 -C "$EXTRACT_DIR" ;;
             *) echo "unsupported ext ${{ matrix.sdk.ext }}" >&2; exit 1 ;;
           esac
-          EXTRACTED=$(ls -d openwrt-sdk-* 2>/dev/null | head -1)
-          if [ -z "$EXTRACTED" ]; then
-            echo "ERROR: SDK extraction failed, no openwrt-sdk-* directory found"
-            ls -la
+          rm -f "$ARCHIVE"
+          if [ ! -d "$EXTRACT_DIR/staging_dir" ]; then
+            echo "ERROR: SDK extraction failed, missing staging_dir in $EXTRACT_DIR" >&2
+            ls -la "$EXTRACT_DIR"
+            rm -rf "$EXTRACT_DIR"
             exit 1
           fi
-          mv "$EXTRACTED" "${{ steps.sdk.outputs.sdk_name }}"
-          rm -f "/tmp/${SDK_FILE}.$$"
-          echo "SDK ready at: /opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
+          if [ "$USE_CACHE" -eq 1 ]; then
+            if [ ! -d "$CACHE_DEST/staging_dir" ] && mv -n "$EXTRACT_DIR" "$CACHE_DEST" 2>/dev/null && [ -d "$CACHE_DEST/staging_dir" ]; then
+              echo "SDK_DIR=$CACHE_DEST" >> "$GITHUB_ENV"
+              echo "SDK cached at: $CACHE_DEST"
+            elif [ -d "$CACHE_DEST/staging_dir" ]; then
+              rm -rf "$EXTRACT_DIR"
+              echo "SDK_DIR=$CACHE_DEST" >> "$GITHUB_ENV"
+              echo "SDK already cached by concurrent job at: $CACHE_DEST"
+            else
+              echo "SDK_DIR=$EXTRACT_DIR" >> "$GITHUB_ENV"
+              echo "SDK ready at staging dir: $EXTRACT_DIR"
+            fi
+          else
+            echo "SDK_DIR=$EXTRACT_DIR" >> "$GITHUB_ENV"
+            echo "SDK ready at: $EXTRACT_DIR"
+          fi
 
       - name: Find SDK toolchain GCC
         id: toolchain
         run: |
-          SDK_DIR="/opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
+          [ -n "${SDK_DIR:-}" ] || SDK_DIR="/opt/openwrt-sdk/${{ matrix.sdk.version }}/${{ steps.sdk.outputs.sdk_name }}"
           echo "SDK_DIR: $SDK_DIR"
           echo "Toolchain dirs:"
           ls "$SDK_DIR/staging_dir/" | grep toolchain || echo "(none)"
@@ -291,7 +324,7 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          rm -rf "$GITHUB_WORKSPACE/.out" "$GITHUB_WORKSPACE/bin" || true
+          rm -rf "$GITHUB_WORKSPACE/.out" "$GITHUB_WORKSPACE/bin" "$RUNNER_TEMP"/openwrt-sdk-* || true
           df -h
 
       - name: Upload artifacts

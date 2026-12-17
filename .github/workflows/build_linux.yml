@@ -68,7 +68,8 @@ jobs:
   build:
     needs: plan
     name: Linux ${{ matrix.arch }} (${{ matrix.channel }})
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 (ubuntu-latest) 已移除 mips/mipsel/mips64/mips64el 交叉编译器包，固定 ubuntu-22.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     # 兜底：卡在任何没预料的地方也在分钟内失败并留日志，而不是 job 默认的 6 小时
     strategy:
@@ -143,10 +144,18 @@ jobs:
         run: |
           APT_OPTS="-o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
           sudo apt-get $APT_OPTS update </dev/null
-          sudo apt-get $APT_OPTS install -y build-essential pkg-config wget curl git ca-certificates xz-utils tar flex bison autoconf automake libtool texinfo gawk cmake ninja-build file
-          sudo apt-get $APT_OPTS install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf || true
-          sudo apt-get $APT_OPTS install -y gcc-mips-linux-gnu gcc-mipsel-linux-gnu gcc-mips64-linux-gnuabi64 gcc-mips64el-linux-gnuabi64 || true
-          sudo apt-get $APT_OPTS install -y gcc-riscv64-linux-gnu || true
+          sudo apt-get $APT_OPTS install -y build-essential pkg-config wget curl git ca-certificates xz-utils tar file
+          case "${{ matrix.arch }}" in
+            amd64)        ;;
+            arm64)        sudo apt-get $APT_OPTS install -y gcc-aarch64-linux-gnu ;;
+            armv7-hardfp) sudo apt-get $APT_OPTS install -y gcc-arm-linux-gnueabihf ;;
+            mips)         sudo apt-get $APT_OPTS install -y gcc-mips-linux-gnu ;;
+            mipsel)       sudo apt-get $APT_OPTS install -y gcc-mipsel-linux-gnu ;;
+            mips64)       sudo apt-get $APT_OPTS install -y gcc-mips64-linux-gnuabi64 ;;
+            mips64el)     sudo apt-get $APT_OPTS install -y gcc-mips64el-linux-gnuabi64 ;;
+            riscv64)      sudo apt-get $APT_OPTS install -y gcc-riscv64-linux-gnu ;;
+            *) echo "ERROR: 未知 Linux 架构 ${{ matrix.arch }}" >&2; exit 1 ;;
+          esac
 
       # Linux 轴一律用 Debian/Ubuntu 的 glibc 交叉包，**不再从 musl.cc 取工具链**。
       # 取不到不是抖动：三次独立取证（tag 全矩阵那轮 + 两次单 workflow dispatch、

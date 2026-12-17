@@ -106,7 +106,7 @@ jobs:
           export RANLIB=$PREFIX-ranlib
           export WINDRES=$PREFIX-windres
           export PATH="/usr/x86_64-w64-mingw32/bin:$PATH"
-          export CFLAGS=-I/usr/x86_64-w64-mingw32/include/
+          export CFLAGS="-I/usr/x86_64-w64-mingw32/include/ -DSIGALRM=14"
           export LDFLAGS=-L/usr/x86_64-w64-mingw32/lib/
 
           command -v "$CC"
