@@ -84,4 +84,4 @@
 # 所以 v1.6.8-dev 永远是 beta，正式推全网要另打不带后缀的 tag。
 
 channel|author_identity|local_source_commit|release_source_commit|patch_package|src_version|features_mark|publish
-main|opengnb/opengnb@1.6.9-e6f876efae49|6d882dc980e6699c8f951ec206c78180964fb0a3|cd2e97748273ca2d2eaf96cac3e3f09557a5be2e|none|1.6.9|present|production
+main|opengnb/opengnb@1.6.9-e6f876efae49|98f8b4ef16afc11a0452b5e76b9b0f1ddb84f9c1|cd2e97748273ca2d2eaf96cac3e3f09557a5be2e|packages/1.6.8-dev/p1-route-proxy|1.6.9|present|production
