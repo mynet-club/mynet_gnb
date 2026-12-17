@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 static char directory[1024];
+static unsigned long long base_expiry;
 static void name(const char *suffix, char file[1200]) { snprintf(file, 1200, "%s/%s", directory, suffix); }
 static void write_text(const char *suffix, const char *text) {
     char file[1200]; FILE *f; name(suffix, file); f = fopen(file, "w"); assert(f);
@@ -19,7 +20,7 @@ static void write_text(const char *suffix, const char *text) {
 static void conf(unsigned gen, unsigned pairgen, int mode) {
     char text[2048];
     snprintf(text, sizeof(text), "utc-v1 static test 42 %u\npeer 7 8 %u %d %llu %d %s %d 0 %s\n",
-        gen, pairgen, mode, mode ? (unsigned long long)time(NULL)+1000 : 0,
+        gen, pairgen, mode, mode ? base_expiry : 0,
         mode ? 4 : 0, mode ? "7f000001000000000000000000000000" : "00000000000000000000000000000000",
         mode ? 9000 : 0, "0000000000000000000000000000000000000000000000000000000000000001");
     write_text("utc.conf", text);
@@ -32,6 +33,7 @@ static int poll(gnb_utc_service_t *s) { s->last_poll = 0; return gnb_utc_service
 int main(void) {
     char template[] = "/tmp/gnb-utc-service-XXXXXX", boot[33]; gnb_utc_service_t *s;
     char file[1200]; int i;
+    base_expiry = (unsigned long long)time(NULL) + 1000;
     assert(mkdtemp(template)); strcpy(directory, template);
     assert(gnb_utc_service_has_state(directory) == 0);
     assert(!gnb_utc_service_open(directory, 42, 1 | GNB_UTC_REQUIRED));
