@@ -4,28 +4,54 @@ GNB_HEADER_FLAGS := -std=c11 -Wno-unused-variable
 ifneq (,$(findstring clang,$(shell $(CC) --version 2>/dev/null)))
 GNB_HEADER_FLAGS += -Wno-deprecated-non-prototype
 endif
-.PHONY: check
+
+OUT := ../build/tests
+UTC_SRCS := ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c
+UTC_HDRS := ../src/gnb_utc.h ../src/gnb_utc_service.h ../src/gnb_utc_hub.h ../src/gnb_utc_hub_exec.h \
+	../src/gnb.h ../src/gnb_index_frame_type.h ../src/gnb_pingpong_frame_type.h \
+	../src/gnb_route_frame.h ../src/gnb_uf_node_frame_type.h ../src/gnb_ur1_frame_type.h \
+	../libs/ed25519/sha512.h Makefile
+
+TESTS := \
+	$(OUT)/test_utc_policy \
+	$(OUT)/test_utc_runtime \
+	$(OUT)/test_utc_service \
+	$(OUT)/test_utc_crash \
+	$(OUT)/test_utc_hub_contract \
+	$(OUT)/test_utc_hub_exec \
+	$(OUT)/test_utc_hub_service \
+	$(OUT)/test_utc_epoch
+
+.PHONY: check clean
+
 # The utc-v2 contract fixture lives in the UTC repo. A missing fixture used to
 # leave the cross-language cases silently unexecuted; resolve the sibling
 # workspace by default and fail loudly when it is absent.
 HUB_V2_DIR ?= $(abspath $(CURDIR)/../../mynet_utc/tests/fixtures/hub_v2)
 export HUB_V2_FIXTURE ?= $(HUB_V2_DIR)/projection.txt
 export HUB_V2_NEGATIVES ?= $(HUB_V2_DIR)/negatives.txt
-check:
-	@mkdir -p ../build/tests
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_policy.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_policy
-	../build/tests/test_utc_policy
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_runtime.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_runtime
-	../build/tests/test_utc_runtime
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_service.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_service
-	../build/tests/test_utc_service
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -DGNB_UTC_TESTING -I../src -I../libs test_utc_crash.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_crash
-	../build/tests/test_utc_crash
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src test_utc_hub_contract.c ../src/gnb_utc_hub.c -o ../build/tests/test_utc_hub_contract
-	../build/tests/test_utc_hub_contract
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_hub_exec.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_hub_exec
-	../build/tests/test_utc_hub_exec
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_hub_service.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_hub_service
-	../build/tests/test_utc_hub_service
-	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs test_utc_epoch.c ../src/gnb_utc.c ../src/gnb_utc_service.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c -pthread -o ../build/tests/test_utc_epoch
-	../build/tests/test_utc_epoch
+
+$(OUT):
+	@mkdir -p $(OUT)
+
+$(OUT)/test_utc_crash: test_utc_crash.c $(UTC_SRCS) $(UTC_HDRS) | $(OUT)
+	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -DGNB_UTC_TESTING -I../src -I../libs test_utc_crash.c $(UTC_SRCS) -pthread -o $@
+
+$(OUT)/test_utc_hub_contract: test_utc_hub_contract.c ../src/gnb_utc_hub.c ../src/gnb_utc_hub.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src test_utc_hub_contract.c ../src/gnb_utc_hub.c -o $@
+
+$(OUT)/test_utc_%: test_utc_%.c $(UTC_SRCS) $(UTC_HDRS) | $(OUT)
+	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs $< $(UTC_SRCS) -pthread -o $@
+
+check: $(TESTS)
+	$(OUT)/test_utc_policy
+	$(OUT)/test_utc_runtime
+	$(OUT)/test_utc_service
+	$(OUT)/test_utc_crash
+	$(OUT)/test_utc_hub_contract
+	$(OUT)/test_utc_hub_exec
+	$(OUT)/test_utc_hub_service
+	$(OUT)/test_utc_epoch
+
+clean:
+	rm -f $(TESTS)
