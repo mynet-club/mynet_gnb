@@ -148,7 +148,9 @@ typedef struct _gnb_node_t {
     gnb_unified_forwarding_node_t unified_forwarding_node_array[GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE];
 
     uint64_t unified_forwarding_send_seq;
-    uint64_t unified_forwarding_recv_seq;
+    // Reuse the unused scalar sequence slot to keep gnb.map offsets stable.
+    // Replay tracking uses unified_forwarding_recv_seq_array below.
+    uint64_t relay_receive_ts_sec;
 
     #define UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE            32
     uint64_t unified_forwarding_recv_seq_array[UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE];

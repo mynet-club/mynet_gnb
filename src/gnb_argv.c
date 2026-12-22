@@ -134,7 +134,7 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
     conf->activate_tun                  = 1;
     conf->activate_node_worker          = 1;
     conf->activate_index_worker         = 1;
-    conf->activate_index_service_worker = 1;
+    conf->activate_index_service_worker = 0;
     conf->activate_detect_worker        = 1;
 
     conf->pf_worker_num = 0;
@@ -979,7 +979,7 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --direct-forwarding           \"on\",\"off\" default:\"on\"\n");
     printf("      --set-tun                     \"on\",\"off\" default:\"on\"\n");
     printf("      --index-worker                \"on\",\"off\" default:\"on\"\n");
-    printf("      --index-service-worker        \"on\",\"off\" default:\"on\"\n");
+    printf("      --index-service-worker        \"on\",\"off\" default:\"off\"\n");
     printf("      --node-detect-worker          \"on\",\"off\" default:\"on\"\n");
 
     #ifdef __UNIX_LIKE_OS__

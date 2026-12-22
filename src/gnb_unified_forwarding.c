@@ -200,6 +200,9 @@ int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, 
     if (gnb_utc_action(gnb_core, src_nodeid) == GNB_UTC_NATIVE) {
         src_node->unified_forwarding_nodeid      = unified_forwarding_nodeid;
         src_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
+        if (unified_forwarding_nodeid && unified_forwarding_nodeid != src_nodeid) {
+            src_node->relay_receive_ts_sec = gnb_core->now_time_sec;
+        }
     }
     gnb_payload16_set_size( payload, in_payload_size - sizeof(gnb_unified_forwarding_frame_foot_t) );
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*<< Unified Forwarding to tun %llu=>%llu=>%llu seq=%"PRIu64" *<<\n", src_nodeid, unified_forwarding_nodeid, dst_nodeid, unified_forwarding_seq);
@@ -289,6 +292,9 @@ int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t
     if (gnb_utc_action(gnb_core, src_nodeid) == GNB_UTC_NATIVE) {
         src_node->unified_forwarding_nodeid      = unified_forwarding_nodeid;
         src_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
+        if (unified_forwarding_nodeid && unified_forwarding_nodeid != src_nodeid) {
+            src_node->relay_receive_ts_sec = gnb_core->now_time_sec;
+        }
     }
     gnb_payload16_set_size( payload, in_payload_size - sizeof(gnb_unified_forwarding_frame_foot_t) );
     return UNIFIED_FORWARDING_TO_TUN;

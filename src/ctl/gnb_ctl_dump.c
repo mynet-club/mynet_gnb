@@ -138,6 +138,12 @@ dump_all_node:
         printf("ping_ts_sec:%"PRIu64"(%s)\n", node->ping_ts_sec, time_string);
         printf("addr6_ping_latency_usec:%"PRIu64"\n", node->addr6_ping_latency_usec);
         printf("addr4_ping_latency_usec:%"PRIu64"\n", node->addr4_ping_latency_usec);
+        // Received traffic only. ping_ts_sec records an outgoing probe.
+        printf("addr4_update_ts_sec:%"PRIu64"\n", node->addr4_update_ts_sec);
+        printf("addr6_update_ts_sec:%"PRIu64"\n", node->addr6_update_ts_sec);
+        printf("relay_rx_ts_sec:%"PRIu64"\n", node->last_relay_nodeid &&
+               node->last_relay_node_ts_sec > node->relay_receive_ts_sec ?
+               node->last_relay_node_ts_sec : node->relay_receive_ts_sec);
         printf("detect_count %u\n", node->detect_count);
         printf("wan_ipv6 %s\n", gnb_sockaddr_in6_port_str(&node->udp_sockaddr6,address_string1,addr_secure));
         printf("wan_ipv4 %s\n", gnb_sockaddr_in4_port_str(&node->udp_sockaddr4,address_string1,addr_secure));

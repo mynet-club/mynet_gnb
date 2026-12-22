@@ -382,6 +382,9 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
         return;
     }
+    if (gnb_utc_action(gnb_core, src_uuid64) == GNB_UTC_FORWARD) {
+        src_node->relay_receive_ts_sec = node_worker_ctx->now_time_sec;
+    }
     if ( node_worker_ctx->now_time_usec > dst_ts_usec ) {
         address_st.latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec;
     } else {
