@@ -1,15 +1,18 @@
 #pragma once
-#include <stdint.h>
+#include <stddef.h>
 
-struct _gnb_core_t;
-int gnb_android_can_relay(struct _gnb_core_t *core, uint64_t peer);
+/* One VPN per process. Install a copy before starting any workers. Call
+ * set_tun_fd(-1) before stop, then join workers before replacing callbacks.
+ * Buffers are borrowed for one call. Packet hooks are optional. */
+typedef struct {
+    int (*protect_socket)(int fd);
+    void (*tun_changed)(int fd);
+    void (*tun_closed)(void);
+    /* May edit in place. Nonzero consumes the packet. */
+    int (*consume_read)(int fd, void *packet, size_t len);
+    /* Nonzero selects a same-length copy in scratch, leaving packet intact. */
+    int (*rewrite_write)(const void *packet, size_t len, void *scratch, size_t capacity);
+} gnb_android_ops_t;
 
-typedef int (*gnb_android_protect_fn)(int fd);
-void gnb_android_set_tun_fd(int tun_fd);
-void gnb_android_set_protect_callback(gnb_android_protect_fn cb);
-void gnb_android_set_smart_dns(int enabled, const char *overseas_dns_ip);
-
-/* Implemented by the Android app's JNI and Go bridges. */
-void gnb_android_release_stopping_fd(void);
-int mynet_dns_should_proxy(const char *qname);
-int mynet_dns_query_domestic(const unsigned char *req, int req_len, unsigned char *resp, int resp_cap);
+void gnb_android_set_ops(const gnb_android_ops_t *ops);
+void gnb_android_set_tun_fd(int fd);

@@ -43,7 +43,7 @@ typedef struct {
 } gnb_utc_entry_t;
 /* One table per node instance/scope. Never share across cores or instances.
  * Owner must stop all users before destroy. Do not copy a live table. */
-typedef struct {
+typedef struct gnb_utc_table {
     pthread_mutex_t lock;
     struct _gnb_ctl_node_zone_t *nodes; /* live table only, never copied to candidates */
     int sync_requested;

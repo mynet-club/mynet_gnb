@@ -1,0 +1,19 @@
+#pragma once
+#include <stdint.h>
+
+struct _gnb_core_t;
+struct _gnb_conf_t;
+
+/* Statically linked product integration. Failure to attach aborts startup.
+ * Tick runs only on the primary loop. Stop all workers before detach. */
+void gnb_extensions_require_managed(void);
+int gnb_extensions_allow_public_index(void);
+int gnb_extensions_restore_path(struct _gnb_core_t *core, uint64_t peer);
+int gnb_extensions_attach(struct _gnb_core_t *core, struct _gnb_conf_t *conf);
+void gnb_extensions_log_ready(struct _gnb_core_t *core);
+void gnb_extensions_nodes_ready(struct _gnb_core_t *core);
+void gnb_extensions_tick(struct _gnb_core_t *core);
+void gnb_extensions_detach(struct _gnb_core_t *core, int restarting);
+
+/* Native relay eligibility is only a candidate check, never a send permit. */
+int gnb_extensions_allow_relay(struct _gnb_core_t *core, uint64_t peer);

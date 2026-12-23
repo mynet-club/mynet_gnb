@@ -47,9 +47,7 @@ typedef pthread_rwlock_t gnb_proxy_lock_t;
 #include "gnb.h"
 #include "gnb_time.h"
 #include "gnb_proxy.h"
-#ifdef __ANDROID__
-#include "gnb_android.h"
-#endif
+#include "gnb_extensions.h"
 
 /* ── 双缓冲配置 ───────────────────────────────────────── */
 static gnb_proxy_cfg_t  g_proxy_slot[2];
@@ -496,11 +494,7 @@ static int proxy_node_available(gnb_core_t *gnb_core, gnb_uuid_t uuid64, gnb_nod
     uint64_t now = gnb_timestamp_sec();
     if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) ||
         (node->addr4_update_ts_sec && now - node->addr4_update_ts_sec > GNB_PROXY_PONG_TTL_SEC)) {
-#ifdef __ANDROID__
-        if (!gnb_android_can_relay(gnb_core, uuid64)) return 0;
-#else
-        return 0;
-#endif
+        if (!gnb_extensions_allow_relay(gnb_core, uuid64)) return 0;
     }
     if (out_node) {
         *out_node = node;

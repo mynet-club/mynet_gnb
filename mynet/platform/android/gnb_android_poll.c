@@ -5,6 +5,7 @@
 
 void *gnb_android_poll(gnb_worker_t *gnb_worker, gnb_core_t *gnb_core,
                        gnb_pf_core_t *pf_core, int stop_fd,
+                       void (*tick)(gnb_core_t *),
                        void (*handle_udp)(gnb_core_t *, gnb_pf_core_t *, uint8_t, int),
                        ssize_t (*handle_tun)(gnb_core_t *, gnb_pf_core_t *)) {
     if ( gnb_core->conf->activate_tun && -1 == gnb_core->tun_fd ) {
@@ -75,7 +76,7 @@ void *gnb_android_poll(gnb_worker_t *gnb_worker, gnb_core_t *gnb_core,
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success (poll nfds=%u)!\n", gnb_worker->name, (unsigned int)nfds);
 
     while (gnb_worker->thread_worker_flag) {
-        if (gnb_core->utc_service) gnb_utc_service_poll(gnb_core->utc_service);
+        if (tick) tick(gnb_core);
         int n_ready = poll(pfds, nfds, 1010);
         if ( -1 == n_ready ) {
             if ( EINTR == errno ) {

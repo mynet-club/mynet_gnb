@@ -43,8 +43,7 @@
 #include "gnb_time.h"
 #include "gnb_keys.h"
 #include "gnb_mmap.h"
-#include "gnb_proxy.h"
-#include "gnb_time.h"
+#include "gnb_extensions.h"
 
 #ifdef __UNIX_LIKE_OS__
 void bind_socket_if(gnb_core_t *gnb_core);
@@ -136,7 +135,7 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
     gnb_heap_t *heap = gnb_heap_create(conf->max_heap_fragment);
     gnb_core = gnb_heap_alloc(heap, sizeof(gnb_core_t));
     memset(gnb_core, 0, sizeof(gnb_core_t));
-    if (gnb_utc_attach(gnb_core, conf)) {
+    if (gnb_extensions_attach(gnb_core, conf)) {
         gnb_heap_free(heap, gnb_core); gnb_heap_release(heap); return NULL;
     }
     gnb_core->heap = heap;
@@ -147,7 +146,7 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
     gnb_core->log = &gnb_core->ctl_block->core_zone->log_ctx_st;
     gnb_log_ctx_init(gnb_core->log);
     /* 日志就绪后再载 proxy.conf，避免加载成功/失败日志被丢掉 */
-    gnb_proxy_cfg_load(gnb_core, gnb_core->conf->conf_dir);
+    gnb_extensions_log_ready(gnb_core);
     gnb_core->ed25519_private_key = gnb_core->ctl_block->core_zone->ed25519_private_key;
     gnb_core->ed25519_public_key  = gnb_core->ctl_block->core_zone->ed25519_public_key;
     gnb_core->index_address_ring.address_list = (gnb_address_list_t *)gnb_core->ctl_block->core_zone->index_address_block;
@@ -340,12 +339,12 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
 #endif
 
 finish:
-    if (gnb_core->utc_policy) gnb_utc_bind_nodes(gnb_core->utc_policy, gnb_core->ctl_block->node_zone);
+    gnb_extensions_nodes_ready(gnb_core);
     return gnb_core;
 }
 
 gnb_core_t* gnb_core_index_service_create(gnb_conf_t *conf) {
-    if (!gnb_utc_index_allowed()) return NULL;
+    if (!gnb_extensions_allow_public_index()) return NULL;
     gnb_core_t *gnb_core;
     gnb_heap_t *heap = gnb_heap_create(conf->max_heap_fragment);
     gnb_core = gnb_heap_alloc(heap, sizeof(gnb_core_t));
@@ -475,7 +474,7 @@ PUBLIC_INDEX_RELEASE:
 	gnb_log_udp_close(gnb_core->log);
 	gnb_log_close(gnb_core->log);
 
-    gnb_utc_detach(gnb_core, 0);
+    gnb_extensions_detach(gnb_core, 0);
     ctl_block_release(gnb_core);
     gnb_heap_free(gnb_core->heap, gnb_core);
     gnb_heap_release(heap);
@@ -694,7 +693,7 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
         memcpy(&new_core_node->available_address4_list3_block, &node->available_address4_list3_block, sizeof(new_core_node->available_address4_list3_block));
         //如果新的配置了删除了 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 状态,旧的 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 就不要带过来
         /* Restore addresses, but re-probe managed peers after reattaching UTC. */
-        if (gnb_utc_managed_peer(gnb_core_new->utc_policy, node->uuid64)) continue;
+        if (!gnb_extensions_restore_path(gnb_core_new, node->uuid64)) continue;
         new_core_node->udp_addr_status =  ( new_core_node->udp_addr_status &
                                             (GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)) |
                                             (node->udp_addr_status & ~(GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)

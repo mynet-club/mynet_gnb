@@ -23,6 +23,7 @@
 
 #include "gnb.h"
 #include "gnb_utc.h"
+#include "gnb_extensions.h"
 
 #ifdef __UNIX_LIKE_OS__
 #include <netinet/in.h>
@@ -738,7 +739,7 @@ static void* tun_udp_loop_thread_func(void *data) {
     gnb_pf_core_t  *pf_core = primary_worker_ctx->pf_core;
 #ifdef __ANDROID__
     return gnb_android_poll(gnb_worker, gnb_core, pf_core, primary_worker_ctx->stop_fd,
-                            handle_udp, handle_tun);
+                            gnb_extensions_tick, handle_udp, handle_tun);
 #else
     int n_ready;
     struct timeval timeout;
@@ -779,7 +780,7 @@ static void* tun_udp_loop_thread_func(void *data) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success!\n", gnb_worker->name);
 
     do {
-        if (gnb_core->utc_service) gnb_utc_service_poll(gnb_core->utc_service);
+        gnb_extensions_tick(gnb_core);
         readfds = allset;
         timeout.tv_sec  = 1l;
         timeout.tv_usec = 10000l;

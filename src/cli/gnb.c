@@ -23,6 +23,7 @@
 #include <signal.h>
 
 #include "gnb.h"
+#include "gnb_extensions.h"
 #include "gnb_core.h"
 #include "gnb_arg_list.h"
 #include "gnb_exec.h"
@@ -746,7 +747,7 @@ primary_process_loop:
 	gnb_core_stop(gnb_core);
     /* All workers are stopped. Release the instance writer before constructing
      * the replacement core; its startup recovers constraints with a fresh boot. */
-    gnb_utc_detach(gnb_core, 1);
+    gnb_extensions_detach(gnb_core, 1);
 
 	
 	//注意,至此进程只有当前这个线程在工作

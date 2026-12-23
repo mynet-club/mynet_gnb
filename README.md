@@ -12,7 +12,7 @@ MyNet 扩展与 Android
 
 - `src/`、`libs/` 保留作者布局。协议处理和转发路径的 UTC 鉴权仍在对应决策点调用。
 - `mynet/utc/` 保存 GNB 侧策略和状态处理，`mynet/proxy/` 保存代理配置与节点选择。新增公共扩展编译单元时更新 `mynet/extensions.list`，桌面、OpenWrt 和 Android 共享该清单。
-- `mynet/platform/android/` 维护 TUN、socket 保护回调、DNS、poll 和线程唤醒。Android 以 CMake OBJECT 目标 `gnb_core` 接入，JNI 和 VpnService 由兄弟仓库 `mynet_android` 提供。平台驱动不作为独立程序启动。
+- `mynet/platform/android/` 维护 TUN、socket 保护、poll 和线程唤醒，编译为 `gnb_android_platform` 对象目标。智能 DNS 由 Android 应用注册。`mynet/integration/` 组织 GNB 扩展生命周期和策略协调，详见[平台与扩展的依赖边界](docs/extension-boundaries.md)。
 - 修改上游 worker、主循环或节点结构后运行 `make upstream-verify`。其中 `tests/test_android_poll.c` 用管道模拟收包、空闲和停止信号。Android 仍需在编译机重新构建并做设备回归。
 
 源码身份与通道

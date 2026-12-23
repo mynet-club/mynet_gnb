@@ -1,4 +1,5 @@
 #include "gnb_utc.h"
+#include "gnb_utc_service.h"
 #include "gnb.h"
 #include <string.h>
 

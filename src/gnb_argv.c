@@ -23,6 +23,7 @@
 #include <getopt.h>
 
 #include "gnb.h"
+#include "gnb_extensions.h"
 #include "gnb_address_type.h"
 #include "gnb_keys.h"
 #include "gnb_realpath.h"
@@ -359,14 +360,14 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
         }
         switch (opt) {
         case SET_UTC_MANAGED:
-            gnb_utc_require_managed();
+            gnb_extensions_require_managed();
             break;
         case SET_UTC_STATE_DIR:
             if (optarg[0] != '/' || strlen(optarg) >= sizeof(conf->utc_state_dir)) {
                 fprintf(stderr, "invalid --utc-state-dir\n"); exit(EXIT_FAILURE);
             }
             strcpy(conf->utc_state_dir, optarg);
-            gnb_utc_require_managed();
+            gnb_extensions_require_managed();
             break;
         case 'c':
             snprintf(conf->conf_dir, PATH_MAX, "%s", optarg);
