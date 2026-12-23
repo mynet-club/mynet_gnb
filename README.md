@@ -1,42 +1,18 @@
 opengnb 构建与发行
 =================
 
-本仓是 [gnbdev/opengnb](https://github.com/gnbdev/opengnb) 的 fork，保留**上游根布局**
-（`Makefile*`、`version`、`src/`、`libs/` 就在仓库根），在此之上做两件事：
+本仓基于 [opengnb/opengnb](https://github.com/opengnb/opengnb)，保留上游根布局。
+`main` 维护 MyNet 产品，`vendor/dev` 保存作者开发快照，`upstream/master` 跟踪作者正式线。
 
-1. 我们的功能改动 = **提交**：作者快照的基线提交 + 一个 proxy 提交压在它上面；
-2. 编译与发行 = **GitHub Actions**：按通道固定的发行源码提交出多平台产物。
-
-补丁串（`packages/<基线>/p1-route-proxy/patches/*.patch`）是从提交**按需导出**的溯源件，
-CI 从不 apply 它。真相只有提交和 `packages/RELEASE-SOURCES`。
+收到完整源码 ZIP 后运行 `make upstream-import FILE=/path/to/opengnb.zip`，
+再运行 `make upstream-diff`。详见[作者代码同步与集成](docs/upstream.md)。
 
 源码身份与通道
 ------------
 
-`packages/RELEASE-SOURCES` 是「CI 允许构建什么」的唯一真相源，只用
-`sh scripts/release-sources.sh {list|get|require|channels}` 读，不要 grep 它。
-
-| 通道 | 作者身份 | 基线提交 | 发行提交 | 状态 |
-|---|---|---|---|---|
-| `main` | 作者开发 ZIP `2454c303dabd…` | `98f8b4ef16af` | `e0228d937d7f` | 生产发行（唯一通道） |
-
-2026-10-04 起只维护这一条通道，就是我们自己的版本线，通道名即主线 `main`（当天先收敛成
-一条 `main-patched`，随后改名）。作者出新版本时不是另开对照通道，而是按下面的固定动作把
-我们的改动合并到作者新版本上，合并结果即主线。原来那条同名但含义不同的**纯上游对照通道**
-已删除：它的 `release_source_commit` 一直是 `UNSET`（本线唯一的纯上游提交 `2313dea` 是旧
-嵌套布局），五个 workflow 只会打印「跳过」，从来出不了包。纯上游树仍然可达
-（`git archive 2313dea:src`），`scripts/check.sh` 的 test 段用它验补丁链能否重放。
-
-改名不动已发布的包：通道名只写进包内 `MANIFEST`，设备读的 `manifest.json` 里那个 `channel`
-是 `is_stable ? stable : beta`（`ManifestService.php:297`），两者不是一回事；`channel` 也已
-从 `ctl-publish` 的来源指纹里去掉，所以重跑旧 tag 仍按「同一构建来源」SKIP。
-
-不变量：`git diff <基线提交>..<发行提交>` 就是我们在源码上的全部改动（当前 8 个 proxy 文件），
-**冒出第 9 个文件即为混入别的东西**。`release_source_commit` 为 `UNSET` 的通道必须失败。
-
-接作者新快照的固定动作写在 `packages/RELEASE-SOURCES` 的注释里（换基线 → 重放 proxy 提交 →
-`git merge --no-ff` 进 `main` **分支** → 重打 tag）。钉的是**提交**不是分支名；已发布、已出过
-包的提交不许 rebase 或 force-push，否则 CI `git archive` 取不到它只能 fail-loud。
+同步作者源码和发行独立进行。发行仍按 `packages/RELEASE-SOURCES` 固定提交，
+使用 `sh scripts/release-sources.sh list` 查询。历史 proxy 补丁用于溯源与重放测试。
+禁止改写已发行的提交或标签。
 
 构建与出包
 --------
