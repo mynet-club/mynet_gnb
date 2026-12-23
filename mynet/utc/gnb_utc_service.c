@@ -279,6 +279,8 @@ static int config_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
     size_t i, j, count, current_count = 0;
     uint64_t now = time(NULL), tick = ticks();
     if (gnb_utc_hub_parse(text, strlen(text), &projection, error, sizeof(error))) return -1;
+    if (s->require_local_export && (projection.count != 1 ||
+        projection.peers[0].mode != GNB_UTC_HUB_MODE_AD)) return GNB_UTC_UNSUPPORTED;
     if (projection.local_id != s->local_id) return CONFIG_LOCAL_ID_MISMATCH;
     if (strcmp(projection.boot_id, s->boot_id) || projection.process_id != s->process_id)
         return CONFIG_IDENTITY_MISMATCH;
@@ -312,6 +314,7 @@ static int config(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next, char 
     /* Version dispatch precedes tokenisation so v2 keeps the exact file bytes
      * its canonical round-trip check needs. */
     if (version == 6 && !memcmp(text, "utc-v2", 6)) return config_v2(s, text, next, scope, instance);
+    if (s->require_local_export) return GNB_UTC_UNSUPPORTED;
     line = strtok_r(text, "\n", &save); if (!line) return -1;
     n = split(line, v, 12);
     if (n != 5 || strcmp(v[0], "utc-v1") || !token(v[1]) || !token(v[2]) ||

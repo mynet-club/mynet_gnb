@@ -16,6 +16,8 @@ typedef struct gnb_utc_service {
     int managed, fault, lock_fd, runtime_lock_fd;
     unsigned address_families; /* bit 0 IPv4, bit 1 IPv6 */
     int ur_server;
+    /* Optional host constraint set before workers start, never shared across cores. */
+    int require_local_export;
 } gnb_utc_service_t;
 /* Returns an owned object, including for a never-managed directory. NULL means
  * startup cannot establish safe managed state; caller must refuse startup. */

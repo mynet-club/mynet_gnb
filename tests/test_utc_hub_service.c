@@ -228,6 +228,9 @@ int main(void) {
     peer_row(peer9, sizeof(peer9), 9, 10, 1, 0, 1, 1, 0, 0, address0, 0, 0);
     snprintf(rows, sizeof(rows), "%s%s", row, peer9);
     v2_text(text, sizeof(text), "hub.scope", "hub-instance", 42, 5, boot, s->process_id, 3, rows);
+    s->require_local_export = 1;
+    write_text("utc.conf", text); assert(poll(s) < 0 && s->table.config_gen == 4);
+    s->require_local_export = 0;
     write_text("utc.conf", text); assert(!poll(s)); assert(s->table.config_gen == 5);
     assert(route(s, 7, &endpoint) == GNB_UTC_FORWARD);
     assert(endpoint.family == 4 && endpoint.port == 14001 &&
