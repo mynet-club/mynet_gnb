@@ -35,6 +35,8 @@ gnb_address_t* gnb_select_index_address(gnb_core_t *gnb_core, uint64_t now_sec);
 gnb_node_t* gnb_select_index_nodes(gnb_core_t *gnb_core);
 gnb_address_t* gnb_select_available_address4(gnb_core_t *gnb_core, gnb_node_t *node);
 int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload, unsigned char addr_type_bits);
+int gnb_forward_via(gnb_core_t *core, gnb_node_t *dst, gnb_node_t *via, gnb_payload16_t *payload);
+void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *address, gnb_payload16_t *payload, uint32_t interval_usec);
 int gnb_p2p_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload);
 void gnb_std_uf_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload);
 #endif

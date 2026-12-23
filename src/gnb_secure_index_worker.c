@@ -176,7 +176,7 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
     xor_crypto(dst_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
     ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
     detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
-    gnb_send_to_address_through_all_sockets(gnb_core, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
+    gnb_send_detect_probe(gnb_core, dst_uuid64, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
     //以下小范围端口探测，只针对ipv4
     if ( AF_INET != address_st.type ) {
         return;
@@ -197,14 +197,14 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
             break;
         }
         address_st.port = htons(i);
-        gnb_send_to_address_through_all_sockets(gnb_core, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
+        gnb_send_detect_probe(gnb_core, dst_uuid64, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
     }
     for ( i=dst_port+1; i<(dst_port+gnb_core->conf->port_detect_range); i++ ) {
         if ( i>65535 ) {
             break;
         }
         address_st.port = htons(i);
-        gnb_send_to_address_through_all_sockets(gnb_core, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
+        gnb_send_detect_probe(gnb_core, dst_uuid64, &address_st, index_worker_ctx->index_frame_payload, gnb_core->conf->address_detect_interval_usec);
     }
 }
 
@@ -239,7 +239,10 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
     xor_crypto(dst_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
     ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
     detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
-    gnb_send_to_address(gnb_core, &address_st, index_worker_ctx->index_frame_payload);
+    gnb_path_lock(gnb_core->utc_policy);
+    if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE)
+        gnb_send_to_address(gnb_core, &address_st, index_worker_ctx->index_frame_payload);
+    gnb_path_unlock(gnb_core->utc_policy);
 }
 
 static void detect_node_addr(gnb_worker_t *gnb_index_worker, gnb_node_t *node) {
@@ -695,7 +698,9 @@ static void handle_index_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index
             handle_push_addr_frame(gnb_core, index_worker_in_data);
             break;
         case PAYLOAD_SUB_TYPE_DETECT_ADDR:
+            gnb_path_lock(gnb_core->utc_policy);
             handle_detect_addr_frame(gnb_core, index_worker_in_data);
+            gnb_path_unlock(gnb_core->utc_policy);
             break;
         default:
             break;

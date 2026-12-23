@@ -175,15 +175,15 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     node_worker_ctx_t *node_worker_ctx = gnb_core->node_worker->ctx;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
     char address_string2[GNB_IP6_PORT_STRING_SIZE];
-    if (gnb_utc_action(gnb_core, node->uuid64) == GNB_UTC_NATIVE) {
-    if ( INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr && 0 == memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) ) {
-        return;
-    }
-    if ( GNB_NODE_STATUS_UNREACHABL == node->udp_addr_status ) {
-        if ( !(node->type & GNB_NODE_TYPE_IDX) && !(node->type & GNB_NODE_TYPE_FWD) && !(node->type & GNB_NODE_TYPE_RELAY) && !(node->type & GNB_NODE_TYPE_STATIC_ADDR) ) {
-            return;
-        }
-    }
+    gnb_utc_action_t action = gnb_utc_action(gnb_core, node->uuid64);
+    if (action == GNB_UTC_BLOCK) return;
+    if (action == GNB_UTC_NATIVE) {
+        if (INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
+            !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))) return;
+        if (node->udp_addr_status == GNB_NODE_STATUS_UNREACHABL &&
+            !(node->type & (GNB_NODE_TYPE_IDX | GNB_NODE_TYPE_FWD | GNB_NODE_TYPE_RELAY |
+                            GNB_NODE_TYPE_STATIC_ADDR)) &&
+            !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64)) return;
     }
     node_worker_ctx->node_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PING;
     gnb_payload16_set_data_len(node_worker_ctx->node_frame_payload, sizeof(node_ping_frame_t));
@@ -198,6 +198,7 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     }
     //PING frame 尽可能 ipv4 和 ipv6 都发送
     gnb_send_to_node(gnb_core, node, node_worker_ctx->node_frame_payload, GNB_ADDR_TYPE_IPV6|GNB_ADDR_TYPE_IPV4);
+    if (gnb_utc_action(gnb_core, node->uuid64) == GNB_UTC_BLOCK) return;
     //更新 node 的ping 时间戳
     node->ping_ts_sec  = node_worker_ctx->now_time_sec;
     node->ping_ts_usec = node_worker_ctx->now_time_usec;
@@ -382,34 +383,41 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
         return;
     }
-    if (gnb_utc_action(gnb_core, src_uuid64) == GNB_UTC_FORWARD) {
-        src_node->relay_receive_ts_sec = node_worker_ctx->now_time_sec;
-    }
+    gnb_utc_action_t action = gnb_utc_action(gnb_core, src_uuid64);
+    if (action == GNB_UTC_BLOCK) return;
+    /* A PONG2 echoes the sender's own clock, not our outstanding PING.
+     * On managed paths only our current challenge can establish reachability. */
+    if (gnb_utc_managed_peer(gnb_core->utc_policy, src_uuid64) &&
+        (node_worker_in_data->payload_st.sub_type != PAYLOAD_SUB_TYPE_PONG ||
+         !src_node->ping_ts_usec || dst_ts_usec != src_node->ping_ts_usec ||
+         dst_ts_usec > node_worker_ctx->now_time_usec)) return;
     if ( node_worker_ctx->now_time_usec > dst_ts_usec ) {
         address_st.latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec;
     } else {
         address_st.latency_usec = 1;
     }
-    if (gnb_utc_action(gnb_core, src_uuid64) == GNB_UTC_NATIVE && AF_INET6 == node_addr->addr_type) {
-        if ( 0 != gnb_determine_subnet6_prefixlen96(node_addr->addr.in6.sin6_addr, gnb_core->local_node->tun_ipv6_addr ) ) {
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV6 Warning src[%llu]->dst[%llu] idx=%u %s\n",
-                    src_node->uuid64, dst_uuid64,
-                    node_worker_in_data->socket_idx,
-                    gnb_in6_addr_str(&node_addr->addr.in6.sin6_addr, address_string1, gnb_core->conf->addr_secure)
-            );
-            return;
+    if (AF_INET6 == node_addr->addr_type) {
+        if (action == GNB_UTC_NATIVE) {
+            if ( 0 != gnb_determine_subnet6_prefixlen96(node_addr->addr.in6.sin6_addr, gnb_core->local_node->tun_ipv6_addr ) ) {
+                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV6 Warning src[%llu]->dst[%llu] idx=%u %s\n",
+                        src_node->uuid64, dst_uuid64,
+                        node_worker_in_data->socket_idx,
+                        gnb_in6_addr_str(&node_addr->addr.in6.sin6_addr, address_string1, gnb_core->conf->addr_secure)
+                );
+                return;
+            }
+            gnb_address6_set(&address_st, &node_addr->addr.in6);
+            address_st.ts_sec = node_worker_ctx->now_time_sec;
+            address_list3 = (gnb_address_list_t *)src_node->available_address6_list3_block;
+            gnb_address_list3_fifo(address_list3, &address_st);
+            //只在发生改变的时候才更新
+            if ( 0 != gnb_cmp_sockaddr_in6(&src_node->udp_sockaddr6, &node_addr->addr.in6) || node_worker_in_data->socket_idx != src_node->socket6_idx ) {
+                src_node->udp_sockaddr6 = node_addr->addr.in6;
+                src_node->socket6_idx   = node_worker_in_data->socket_idx;
+                addr_update = 1;
+            }
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV6_PONG;
-        gnb_address6_set(&address_st, &node_addr->addr.in6);
-        address_st.ts_sec = node_worker_ctx->now_time_sec;
-        address_list3 = (gnb_address_list_t *)src_node->available_address6_list3_block;
-        gnb_address_list3_fifo(address_list3, &address_st);
-        //只在发生改变的时候才更新
-        if ( 0 != gnb_cmp_sockaddr_in6(&src_node->udp_sockaddr6, &node_addr->addr.in6) || node_worker_in_data->socket_idx != src_node->socket6_idx ) {
-            src_node->udp_sockaddr6 = node_addr->addr.in6;
-            src_node->socket6_idx   = node_worker_in_data->socket_idx;
-            addr_update = 1;
-        }
         src_node->addr6_update_ts_sec = node_worker_ctx->now_time_sec;
         if ( dst_ts_usec == src_node->ping_ts_usec ) {
             src_node->addr6_ping_latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec + 1;
@@ -425,26 +433,28 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
     }
 
-    if (gnb_utc_action(gnb_core, src_uuid64) == GNB_UTC_NATIVE && AF_INET == node_addr->addr_type) {
-        if ( 0 != gnb_determine_subnet4(node_addr->addr.in.sin_addr,  gnb_core->local_node->tun_addr4, gnb_core->local_node->tun_netmask_addr4) ) {
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV4 Warning src[%llu]->dst[%llu] idx=%u %s\n",
-                    src_node->uuid64, dst_uuid64,
-                    node_worker_in_data->socket_idx,
-                    gnb_in4_addr_str(&node_addr->addr.in.sin_addr,address_string1,gnb_core->conf->addr_secure)
-            );
-            return;
+    if (AF_INET == node_addr->addr_type) {
+        if (action == GNB_UTC_NATIVE) {
+            if ( 0 != gnb_determine_subnet4(node_addr->addr.in.sin_addr,  gnb_core->local_node->tun_addr4, gnb_core->local_node->tun_netmask_addr4) ) {
+                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV4 Warning src[%llu]->dst[%llu] idx=%u %s\n",
+                        src_node->uuid64, dst_uuid64,
+                        node_worker_in_data->socket_idx,
+                        gnb_in4_addr_str(&node_addr->addr.in.sin_addr,address_string1,gnb_core->conf->addr_secure)
+                );
+                return;
+            }
+            gnb_address4_set(&address_st, &node_addr->addr.in);
+            address_st.ts_sec = node_worker_ctx->now_time_sec;
+            address_list3 = (gnb_address_list_t *)src_node->available_address4_list3_block;
+            gnb_address_list3_fifo(address_list3, &address_st);
+            //只在发生改变的时候才更新
+            if ( 0 != gnb_cmp_sockaddr_in(&src_node->udp_sockaddr4, &node_addr->addr.in) || node_worker_in_data->socket_idx != src_node->socket4_idx ) {
+                src_node->udp_sockaddr4 = node_addr->addr.in;
+                src_node->socket4_idx   = node_worker_in_data->socket_idx;
+                addr_update = 1;
+            }
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV4_PONG;
-        gnb_address4_set(&address_st, &node_addr->addr.in);
-        address_st.ts_sec = node_worker_ctx->now_time_sec;
-        address_list3 = (gnb_address_list_t *)src_node->available_address4_list3_block;
-        gnb_address_list3_fifo(address_list3, &address_st);
-        //只在发生改变的时候才更新
-        if ( 0 != gnb_cmp_sockaddr_in(&src_node->udp_sockaddr4, &node_addr->addr.in) || node_worker_in_data->socket_idx != src_node->socket4_idx ) {
-            src_node->udp_sockaddr4 = node_addr->addr.in;
-            src_node->socket4_idx   = node_worker_in_data->socket_idx;
-            addr_update = 1;
-        }
         src_node->addr4_update_ts_sec = node_worker_ctx->now_time_sec;
         if ( dst_ts_usec == src_node->ping_ts_usec ) {
             src_node->addr4_ping_latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec  + 1;
@@ -524,28 +534,30 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
         if ( (gnb_core->local_node->type & GNB_NODE_TYPE_SLIENCE) && !(node->type & GNB_NODE_TYPE_FWD) ) {
             continue;
         }
-        if( INADDR_ANY==node->udp_sockaddr4.sin_addr.s_addr &&
-            0 == memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) &&
-            gnb_core->index_address_ring.address_list->num > 0 )
-        {
-            if ( (node_worker_ctx->now_time_sec - node->ping_ts_sec) >= GNB_NODE_PING_INTERVAL_SEC ) {
-                //如果地址为 0.0.0.0 或 :: , 需要向 index node 发送 PAYLOAD_SUB_TYPE_ADDR_QUERY
+        gnb_path_lock(gnb_core->utc_policy);
+        gnb_utc_action_t action = gnb_utc_action(gnb_core, node->uuid64);
+        if (action == GNB_UTC_BLOCK) {
+            gnb_path_unlock(gnb_core->utc_policy);
+            continue;
+        }
+        if (action == GNB_UTC_NATIVE && INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
+            !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) &&
+            gnb_core->index_address_ring.address_list->num > 0) {
+            if (node_worker_ctx->now_time_sec - node->ping_ts_sec >= GNB_NODE_PING_INTERVAL_SEC) {
                 node->udp_addr_status = GNB_NODE_STATUS_UNREACHABL;
                 node->ping_ts_sec = node_worker_ctx->now_time_sec;
             }
+            gnb_path_unlock(gnb_core->utc_policy);
             continue;
         }
-        if ( (node_worker_ctx->now_time_sec - node->ping_ts_sec) >= GNB_NODE_PING_INTERVAL_SEC ) {
+        /* The other end may start later. Retry on the next sync until a
+         * challenge succeeds, then resume the normal heartbeat interval. */
+        uint64_t interval = GNB_NODE_PING_INTERVAL_SEC;
+        if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) &&
+            gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64))
+            interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
+        if (node_worker_ctx->now_time_sec - node->ping_ts_sec >= interval)
             send_ping_frame(gnb_core, node);
-        }
-        if (  GNB_UNIFIED_FORWARDING_OFF != gnb_core->conf->unified_forwarding && (node_worker_ctx->now_time_sec - node->last_notify_uf_nodes_ts_sec) >= GNB_UF_NODES_NOTIFY_INTERVAL_SEC ) {
-            if ( !( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) ) {
-                continue;
-            }
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "unifield_forwarding_notify nodeid=%llu\n", node->uuid64);
-            unifield_forwarding_notify(gnb_core, node);
-            node->last_notify_uf_nodes_ts_sec = node_worker_ctx->now_time_sec;
-        }
         if ( (node_worker_ctx->now_time_sec - node->addr4_update_ts_sec) > GNB_NODE_UPDATE_INTERVAL_SEC ) {
             //节点状态超时，且不是idx node, 可能目标node已经下线或者更换了ip
             //IPV4 需要向 idx node 发送 PAYLOAD_SUB_TYPE_ADDR_QUERY
@@ -559,6 +571,15 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
             if ( !(node->type & GNB_NODE_TYPE_IDX) ) {
                 node->udp_addr_status &= ~(GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV6_PING);
             }
+        }
+        gnb_path_unlock(gnb_core->utc_policy);
+        if (  GNB_UNIFIED_FORWARDING_OFF != gnb_core->conf->unified_forwarding && (node_worker_ctx->now_time_sec - node->last_notify_uf_nodes_ts_sec) >= GNB_UF_NODES_NOTIFY_INTERVAL_SEC ) {
+            if ( !( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) ) {
+                continue;
+            }
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "unifield_forwarding_notify nodeid=%llu\n", node->uuid64);
+            unifield_forwarding_notify(gnb_core, node);
+            node->last_notify_uf_nodes_ts_sec = node_worker_ctx->now_time_sec;
         }
     }
 }
@@ -597,7 +618,9 @@ static void handle_recv_queue(gnb_core_t *gnb_core) {
         if ( NULL == receive_queue_data) {
             break;
         }
+        gnb_path_lock(gnb_core->utc_policy);
         handle_node_frame(gnb_core, &receive_queue_data->data.node_in);
+        gnb_path_unlock(gnb_core->utc_policy);
         gnb_ring_buffer_fixed_pop_submit( gnb_core->node_worker->ring_buffer_in );
     }
 }
@@ -615,7 +638,14 @@ static void* thread_worker_func( void *data ) {
         update_node_crypto_key(gnb_core, node_worker_ctx->now_time_sec);
         handle_recv_queue(gnb_core);
         //每经过一个时间间隔就检查一次各节点的状态
-        if ( node_worker_ctx->now_time_sec - node_worker_ctx->last_sync_ts_sec > GNB_NODE_SYNC_INTERVAL_TIME_SEC ) {
+        int requested = 0;
+        if (gnb_core->utc_policy) {
+            gnb_path_lock(gnb_core->utc_policy);
+            requested = gnb_core->utc_policy->sync_requested;
+            gnb_core->utc_policy->sync_requested = 0;
+            gnb_path_unlock(gnb_core->utc_policy);
+        }
+        if (requested || node_worker_ctx->now_time_sec - node_worker_ctx->last_sync_ts_sec > GNB_NODE_SYNC_INTERVAL_TIME_SEC) {
             sync_node(gnb_node_worker);
             node_worker_ctx->last_sync_ts_sec = node_worker_ctx->now_time_sec;
         }

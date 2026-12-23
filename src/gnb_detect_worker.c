@@ -88,7 +88,7 @@ static void detect_node_address(gnb_worker_t *gnb_detect_worker, gnb_node_t *nod
     }
     detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
     address_st.port = htons(node->detect_port4);
-    gnb_send_to_address_through_all_sockets(gnb_core, &address_st, detect_worker_ctx->index_frame_payload, interval_usec);
+    gnb_send_detect_probe(gnb_core, node->uuid64, &address_st, detect_worker_ctx->index_frame_payload, interval_usec);
     detect_worker_ctx->is_send_detect = 1;
     node->last_send_detect_usec = detect_worker_ctx->now_time_usec;
     GNB_LOG4(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Try node address [%llu]->[%llu]%s status=%d\n",

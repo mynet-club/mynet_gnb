@@ -35,6 +35,8 @@ typedef struct {
 } gnb_utc_policy_t;
 typedef struct {
     gnb_utc_policy_t policy;
+    /* A queued datagram from the released bridge is not a native candidate. */
+    gnb_utc_endpoint_t retired_export;
     int blocked;              /* irreversible until an explicit newer policy */
     uint64_t tx_bytes;        /* per-peer successful sendto bytes, current boot */
     uint64_t rx_bytes;        /* per-peer accepted FORWARD bytes (native excluded) */
@@ -43,6 +45,8 @@ typedef struct {
  * Owner must stop all users before destroy. Do not copy a live table. */
 typedef struct {
     pthread_mutex_t lock;
+    struct _gnb_ctl_node_zone_t *nodes; /* live table only, never copied to candidates */
+    int sync_requested;
     uint64_t config_gen;
     uint64_t tx_packets, tx_blocked, tx_errors, rx_dropped; /* current boot diagnostics */
     size_t count;
@@ -50,6 +54,18 @@ typedef struct {
     uint64_t snapshot_peers[GNB_UTC_MAX_PEERS];
     gnb_utc_entry_t entries[GNB_UTC_MAX_PEERS];
 } gnb_utc_table_t;
+/* Serialize path-sensitive node updates with publication and lease expiry.
+ * A handler may call the usual route/send helpers while holding this lock. */
+static inline void gnb_path_lock(gnb_utc_table_t *t) {
+    if (t) pthread_mutex_lock(&t->lock);
+}
+static inline void gnb_path_unlock(gnb_utc_table_t *t) {
+    if (t) pthread_mutex_unlock(&t->lock);
+}
+void gnb_utc_bind_nodes(gnb_utc_table_t *t, struct _gnb_ctl_node_zone_t *nodes);
+void gnb_utc_block_locked(gnb_utc_table_t *t, size_t index);
+void gnb_utc_publish_locked(gnb_utc_table_t *t, gnb_utc_table_t *candidate);
+int gnb_utc_managed_peer(gnb_utc_table_t *t, uint64_t peer);
 int gnb_utc_init(gnb_utc_table_t *table);
 void gnb_utc_destroy(gnb_utc_table_t *table);
 /* Complete snapshot; omission retains managed history but blocks that peer.

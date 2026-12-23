@@ -372,7 +372,7 @@ static int decode(gnb_utc_service_t *s, char *b, gnb_utc_table_t *out, char scop
 }
 static void block_exports(gnb_utc_table_t *t) {
     size_t i; pthread_mutex_lock(&t->lock);
-    for (i = 0; i < t->count; ++i) if (t->entries[i].policy.mode == GNB_UTC_EXPORT) t->entries[i].blocked = 1;
+    for (i = 0; i < t->count; ++i) if (t->entries[i].policy.mode == GNB_UTC_EXPORT) gnb_utc_block_locked(t, i);
     pthread_mutex_unlock(&t->lock);
 }
 static void block_changed_exports(gnb_utc_table_t *current, const gnb_utc_table_t *candidate) {
@@ -385,7 +385,7 @@ static void block_changed_exports(gnb_utc_table_t *current, const gnb_utc_table_
         if (j == candidate->count ||
             candidate->entries[j].policy.pair_gen != current->entries[i].policy.pair_gen ||
             candidate->entries[j].blocked != current->entries[i].blocked)
-            current->entries[i].blocked = 1;
+            gnb_utc_block_locked(current, i);
     }
     pthread_mutex_unlock(&current->lock);
 }
@@ -572,17 +572,7 @@ int gnb_utc_service_poll(gnb_utc_service_t *s) {
     }
     /* Serialize publishing without doing disk I/O under the packet-path lock. */
     pthread_mutex_lock(&s->table.lock);
-    { size_t i, j;
-      for (i = 0; i < candidate.count; ++i)
-          for (j = 0; j < s->table.count; ++j)
-              if (candidate.entries[i].policy.peer_id == s->table.entries[j].policy.peer_id &&
-                  candidate.entries[i].policy.pair_gen == s->table.entries[j].policy.pair_gen &&
-                  s->table.entries[j].blocked) candidate.entries[i].blocked = 1;
-    }
-    s->table.config_gen = candidate.config_gen; s->table.count = candidate.count;
-    s->table.snapshot_count = candidate.snapshot_count;
-    memcpy(s->table.entries, candidate.entries, sizeof(candidate.entries));
-    memcpy(s->table.snapshot_peers, candidate.snapshot_peers, sizeof(candidate.snapshot_peers));
+    gnb_utc_publish_locked(&s->table, &candidate);
     pthread_mutex_unlock(&s->table.lock);
     s->managed = 1; s->fault = 0; strcpy(s->config_hash, digest); strcpy(s->reason, "APPLIED"); result = 0;
     gnb_utc_destroy(&candidate);

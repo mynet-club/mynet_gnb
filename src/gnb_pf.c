@@ -421,10 +421,8 @@ pf_tun_fwd:
         }
     }
     /* A concurrent activation must not send an already chosen native relay. */
-    if (pf_ctx_st.dst_node && pf_ctx_st.fwd_node != pf_ctx_st.dst_node &&
-        gnb_utc_action(gnb_core, pf_ctx_st.dst_node->uuid64) != GNB_UTC_NATIVE)
-        goto pf_tun_finish;
-    gnb_p2p_forward_payload_to_node(gnb_core, pf_ctx_st.fwd_node, pf_ctx_st.fwd_payload);
+    if (gnb_forward_via(gnb_core, pf_ctx_st.dst_node, pf_ctx_st.fwd_node,
+                        pf_ctx_st.fwd_payload) < 0) goto pf_tun_finish;
     if ( 1 == gnb_core->conf->if_dump ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "payload frome TUN to INET node=%llu [%s]\n",
                  pf_ctx_st.fwd_node->uuid64,
@@ -449,7 +447,9 @@ pf_tun_fwd:
 
 pf_tun_finish:
     if ( 0 == pf_ctx_st.unified_forwarding && NULL != pf_ctx_st.dst_node && NULL == pf_ctx_st.fwd_node && 1 == pf_ctx_st.universal_udp4_relay ) {
+        gnb_path_lock(gnb_core->utc_policy);
         gnb_send_ur0_frame(gnb_core, pf_ctx_st.dst_node, pf_ctx_st.fwd_payload);
+        gnb_path_unlock(gnb_core->utc_policy);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "tun try to universal relay src=%llu dst=%llu\n", pf_ctx_st.src_uuid64, pf_ctx_st.dst_uuid64);
     }
 

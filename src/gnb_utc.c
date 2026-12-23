@@ -1,4 +1,5 @@
 #include "gnb_utc.h"
+#include "gnb.h"
 #include <string.h>
 
 static int endpoint_equal(const gnb_utc_endpoint_t *a, const gnb_utc_endpoint_t *b) {
@@ -61,7 +62,12 @@ static size_t find(const gnb_utc_table_t *t, uint64_t peer) {
 int gnb_utc_init(gnb_utc_table_t *t) {
     if (!t) return GNB_UTC_INVALID;
     memset(t, 0, sizeof(*t));
-    return pthread_mutex_init(&t->lock, NULL) ? GNB_UTC_INVALID : GNB_UTC_OK;
+    pthread_mutexattr_t attr;
+    if (pthread_mutexattr_init(&attr)) return GNB_UTC_INVALID;
+    int rc = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    if (!rc) rc = pthread_mutex_init(&t->lock, &attr);
+    pthread_mutexattr_destroy(&attr);
+    return rc ? GNB_UTC_INVALID : GNB_UTC_OK;
 }
 void gnb_utc_destroy(gnb_utc_table_t *t) {
     if (t) pthread_mutex_destroy(&t->lock);
@@ -84,13 +90,86 @@ int gnb_utc_snapshot(gnb_utc_table_t *t, gnb_utc_policy_t *out,
     return GNB_UTC_OK;
 }
 
+int gnb_utc_managed_peer(gnb_utc_table_t *t, uint64_t peer) {
+    if (!t) return 0;
+    pthread_mutex_lock(&t->lock);
+    int managed = find(t, peer) != t->count;
+    pthread_mutex_unlock(&t->lock);
+    return managed;
+}
+
+/* Keep learned native endpoints and static address records. Only the proof that the
+ * current path works (including outstanding challenges) belongs to that path. */
+static void reset_path(gnb_utc_table_t *t, uint64_t peer) {
+    if (!t->nodes) return;
+    for (size_t i = 0; i < t->nodes->node_num; ++i) {
+        gnb_node_t *n = &t->nodes->node[i];
+        if (n->uuid64 != peer) continue;
+        n->udp_addr_status &= ~(GNB_NODE_STATUS_IPV4_PING | GNB_NODE_STATUS_IPV4_PONG |
+                                GNB_NODE_STATUS_IPV6_PING | GNB_NODE_STATUS_IPV6_PONG);
+        n->addr4_update_ts_sec = n->addr6_update_ts_sec = 0;
+        n->addr4_ping_latency_usec = n->addr6_ping_latency_usec = 0;
+        n->ping_ts_sec = n->ping_ts_usec = 0;
+        t->sync_requested = 1;
+        break;
+    }
+}
+
+void gnb_utc_bind_nodes(gnb_utc_table_t *t, gnb_ctl_node_zone_t *nodes) {
+    /* Called before starting workers. STATIC aliases PONG in the legacy map. */
+    t->nodes = nodes;
+    for (size_t i = 0; i < t->count; ++i)
+        reset_path(t, t->entries[i].policy.peer_id);
+}
+
+void gnb_utc_block_locked(gnb_utc_table_t *t, size_t i) {
+    if (!t->entries[i].blocked) {
+        t->entries[i].blocked = 1;
+        reset_path(t, t->entries[i].policy.peer_id);
+    }
+}
+
+/* Compare against the live table, not the snapshot taken before disk I/O.
+ * Same-path lease renewals must not interrupt traffic. */
+static void transition(gnb_utc_table_t *t, const gnb_utc_entry_t *old,
+                       gnb_utc_entry_t *next) {
+    if (old && old->policy.mode == GNB_UTC_EXPORT && next->policy.mode == GNB_UTC_DIRECT)
+        next->retired_export = old->policy.endpoint;
+    if (!old || old->blocked != next->blocked ||
+        old->policy.pair_id != next->policy.pair_id ||
+        old->policy.pair_gen != next->policy.pair_gen ||
+        !policy_identity_equal(&old->policy, &next->policy))
+        reset_path(t, next->policy.peer_id);
+}
+
+void gnb_utc_publish_locked(gnb_utc_table_t *t, gnb_utc_table_t *candidate) {
+    for (size_t i = 0; i < candidate->count; ++i) {
+        gnb_utc_entry_t *next = &candidate->entries[i];
+        size_t j = find(t, next->policy.peer_id);
+        const gnb_utc_entry_t *old = j == t->count ? NULL : &t->entries[j];
+        if (old) {
+            if (old->policy.pair_id == next->policy.pair_id &&
+                old->policy.pair_gen == next->policy.pair_gen && old->blocked)
+                next->blocked = 1;
+            next->tx_bytes = old->tx_bytes;
+            next->rx_bytes = old->rx_bytes;
+        }
+        transition(t, old, next);
+    }
+    t->config_gen = candidate->config_gen;
+    t->count = candidate->count;
+    t->snapshot_count = candidate->snapshot_count;
+    memcpy(t->entries, candidate->entries, sizeof(t->entries));
+    memcpy(t->snapshot_peers, candidate->snapshot_peers, sizeof(t->snapshot_peers));
+}
+
 int gnb_utc_block_peer(gnb_utc_table_t *t, uint64_t peer_id) {
     size_t i;
     if (!t || !peer_id) return GNB_UTC_INVALID;
     pthread_mutex_lock(&t->lock);
     for (i = 0; i < t->count; ++i) {
         if (t->entries[i].policy.peer_id == peer_id) {
-            t->entries[i].blocked = 1;
+            gnb_utc_block_locked(t, i);
             pthread_mutex_unlock(&t->lock);
             return GNB_UTC_OK;
         }
@@ -176,10 +255,11 @@ int gnb_utc_apply(gnb_utc_table_t *t, uint64_t gen,
         for (i = 0; i < count; ++i)
             if (p[i].peer_id == t->entries[j].policy.peer_id) break;
         if (i == count && t->entries[j].policy.mode == GNB_UTC_EXPORT)
-            t->entries[j].blocked = 1;
+            gnb_utc_block_locked(t, j);
     }
     for (i = 0; i < count; ++i) {
         j = find(t, p[i].peer_id);
+        gnb_utc_entry_t old = t->entries[j];
         if (j == t->count) {
             ++t->count;
             t->entries[j].blocked = 0;
@@ -190,6 +270,7 @@ int gnb_utc_apply(gnb_utc_table_t *t, uint64_t gen,
         /* A renewal updates the policy but never clears a latched block; only
          * a newer pair_gen revives an export. */
         t->entries[j].policy = p[i];
+        transition(t, old.policy.peer_id ? &old : NULL, &t->entries[j]);
     }
     t->snapshot_count = count;
     for (i = 0; i < count; ++i) t->snapshot_peers[i] = p[i].peer_id;
@@ -198,22 +279,27 @@ done:
     pthread_mutex_unlock(&t->lock);
     return result;
 }
-gnb_utc_action_t gnb_utc_route(gnb_utc_table_t *t, uint64_t peer,
+static gnb_utc_action_t route_for_source(gnb_utc_table_t *t, uint64_t peer,
                               uint64_t now, uint64_t tick,
-                              gnb_utc_endpoint_t *endpoint) {
+                              gnb_utc_endpoint_t *endpoint,
+                              const gnb_utc_endpoint_t *source) {
     size_t i;
     gnb_utc_action_t action = GNB_UTC_BLOCK;
     if (endpoint) memset(endpoint, 0, sizeof(*endpoint));
     if (!t || !peer || !endpoint) return action;
     pthread_mutex_lock(&t->lock);
     i = find(t, peer);
-    if (i == t->count || t->entries[i].policy.mode == GNB_UTC_DIRECT) {
-        action = GNB_UTC_NATIVE;
+    if (i < t->count && t->entries[i].blocked) {
+        action = GNB_UTC_BLOCK;
+    } else if (i == t->count || t->entries[i].policy.mode == GNB_UTC_DIRECT) {
+        if (!source || i == t->count || !t->entries[i].retired_export.family ||
+            !endpoint_equal(source, &t->entries[i].retired_export))
+            action = GNB_UTC_NATIVE;
     } else {
         gnb_utc_entry_t *e = &t->entries[i];
         if (now >= e->policy.expires_at || tick >= e->policy.deadline_tick)
-            e->blocked = 1;
-        if (!e->blocked) {
+            gnb_utc_block_locked(t, i);
+        if (!e->blocked && (!source || endpoint_equal(source, &e->policy.endpoint))) {
             *endpoint = e->policy.endpoint;
             action = GNB_UTC_FORWARD;
         }
@@ -221,19 +307,19 @@ gnb_utc_action_t gnb_utc_route(gnb_utc_table_t *t, uint64_t peer,
     pthread_mutex_unlock(&t->lock);
     return action;
 }
+
+gnb_utc_action_t gnb_utc_route(gnb_utc_table_t *t, uint64_t peer,
+                              uint64_t now, uint64_t tick, gnb_utc_endpoint_t *endpoint) {
+    return route_for_source(t, peer, now, tick, endpoint, NULL);
+}
+
 int gnb_utc_accept(gnb_utc_table_t *t, uint64_t peer,
                    const gnb_utc_endpoint_t *source, uint64_t now, uint64_t tick) {
     gnb_utc_endpoint_t endpoint;
-    gnb_utc_action_t action;
-    if (!source) return 0;
-    action = gnb_utc_route(t, peer, now, tick, &endpoint);
-    return action == GNB_UTC_NATIVE ||
-        (action == GNB_UTC_FORWARD && endpoint_equal(source, &endpoint));
+    return source && route_for_source(t, peer, now, tick, &endpoint, source) != GNB_UTC_BLOCK;
 }
 
 /* GNB socket/worker integration: routing policy stays in this module. */
-#include "gnb.h"
-#include <string.h>
 #include <time.h>
 
 static void count_tx(gnb_core_t *core, uint64_t peer, size_t size, int blocked,
@@ -351,16 +437,9 @@ int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
         incoming.scope_id = source->addr.in6.sin6_scope_id;
         memcpy(incoming.address, &source->addr.in6.sin6_addr, 16);
     } else return count_rx(core, peer, 0, 0);
-    {
-        gnb_utc_action_t action =
-            gnb_utc_route(core->utc_policy, peer, (uint64_t)time(NULL), tick,
-                          &endpoint);
-        if (action == GNB_UTC_NATIVE) return count_rx(core, peer, 0, 1);
-        if (action != GNB_UTC_FORWARD ||
-            !endpoint_equal(&incoming, &endpoint))
-            return count_rx(core, peer, 0, 0);
-    }
-    return count_rx(core, peer, size, 1);
+    gnb_utc_action_t action = route_for_source(core->utc_policy, peer, time(NULL), tick,
+                                               &endpoint, &incoming);
+    return count_rx(core, peer, action == GNB_UTC_FORWARD ? size : 0, action != GNB_UTC_BLOCK);
 }
 
 gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {

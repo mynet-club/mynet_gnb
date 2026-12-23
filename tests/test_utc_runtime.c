@@ -6,6 +6,7 @@
 #include "gnb_ur1_frame_type.h"
 #include "gnb_route_frame.h"
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,8 +41,82 @@ static void frame_lengths(void) {
         assert(!gnb_utc_frame_valid(b, n+1));
     }
 }
+static void mark_live(gnb_node_t *node) {
+    node->udp_addr_status = GNB_NODE_STATUS_IPV4_PING | GNB_NODE_STATUS_IPV6_PING |
+                            GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG;
+    node->ping_ts_usec = node->ping_ts_sec = 11;
+    node->addr4_update_ts_sec = node->addr6_update_ts_sec = 12;
+    node->addr4_ping_latency_usec = node->addr6_ping_latency_usec = 13;
+}
+static void check_reset(const gnb_node_t *node) {
+    assert(!node->udp_addr_status && !node->ping_ts_usec && !node->ping_ts_sec);
+    assert(!node->addr4_update_ts_sec && !node->addr6_update_ts_sec);
+    assert(!node->addr4_ping_latency_usec && !node->addr6_ping_latency_usec);
+    assert(node->udp_sockaddr4.sin_addr.s_addr == inet_addr("192.0.2.9"));
+    assert(node->udp_sockaddr4.sin_port == htons(9001) && node->socket4_idx == 2);
+}
+static void path_changes(void) {
+    gnb_utc_table_t t;
+    gnb_utc_endpoint_t endpoint;
+    gnb_utc_policy_t p = {0};
+    gnb_core_t core = {0};
+    gnb_sockaddress_t bridge = {0};
+    gnb_ctl_node_zone_t *zone = calloc(1, sizeof(*zone) + 2 * sizeof(gnb_node_t));
+    assert(zone && !gnb_utc_init(&t));
+    core.utc_policy = &t;
+    zone->node_num = 2;
+    gnb_node_t *node = &zone->node[0];
+    node->uuid64 = 7;
+    node->udp_sockaddr4.sin_addr.s_addr = inet_addr("192.0.2.9");
+    node->udp_sockaddr4.sin_port = htons(9001);
+    node->socket4_idx = 2;
+    zone->node[1].uuid64 = 9;
+    mark_live(&zone->node[1]);
+    mark_live(node);
+    gnb_utc_bind_nodes(&t, zone);
+    p.peer_id = 7; p.pair_id = 8; p.pair_gen = 1; p.lease_epoch = 1;
+    p.mode = GNB_UTC_EXPORT; p.expires_at = 100; p.deadline_tick = 100;
+    p.endpoint.family = 4; p.endpoint.port = 19100;
+    bridge.addr_type = AF_INET;
+    bridge.addr.in.sin_addr.s_addr = inet_addr("127.0.0.1");
+    bridge.addr.in.sin_port = htons(19100);
+    memcpy(p.endpoint.address, &bridge.addr.in.sin_addr, 4);
+    assert(!gnb_utc_apply(&t, 1, &p, 1));
+    check_reset(node);
+    assert(t.sync_requested);
+    t.sync_requested = 0;
+    mark_live(node);
+    p.expires_at = p.deadline_tick = 200;
+    assert(!gnb_utc_apply(&t, 2, &p, 1));
+    assert(node->addr4_ping_latency_usec == 13 && !t.sync_requested);
+    p.pair_gen++; p.endpoint.port++;
+    assert(!gnb_utc_apply(&t, 3, &p, 1));
+    check_reset(node);
+    mark_live(node);
+    assert(gnb_utc_route(&t, 7, 100, 200, &endpoint) == GNB_UTC_BLOCK);
+    check_reset(node);
+    p.pair_gen++; p.mode = GNB_UTC_DIRECT;
+    p.expires_at = p.deadline_tick = 0;
+    memset(&p.endpoint, 0, sizeof(p.endpoint));
+    assert(!gnb_utc_apply(&t, 4, &p, 1));
+    assert(gnb_utc_action(&core, 7) == GNB_UTC_NATIVE);
+    bridge.addr.in.sin_port = htons(19101);
+    assert(!gnb_utc_receive(&core, 7, &bridge));
+    check_reset(node);
+    mark_live(node);
+    assert(!gnb_utc_block_peer(&t, 7));
+    assert(gnb_utc_action(&core, 7) == GNB_UTC_BLOCK);
+    assert(gnb_utc_send(&core, 7, "x", 1) == 1);
+    check_reset(node);
+    assert(zone->node[1].addr4_ping_latency_usec == 13);
+    gnb_utc_destroy(&t);
+    free(zone);
+    puts("PASS shared path reset, renewal, native address retention, late bridge and BLOCK");
+}
+
 int main(void) {
     frame_lengths();
+    path_changes();
     gnb_core_t core;
     gnb_conf_t conf;
     gnb_utc_table_t table;

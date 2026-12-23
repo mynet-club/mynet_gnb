@@ -81,8 +81,7 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     dst_node->unified_forwarding_send_seq++;
     unified_forwarding_frame_foot->unified_forwarding_seq = gnb_htonll(dst_node->unified_forwarding_send_seq);
 
-    if (gnb_utc_action(gnb_core, dst_node->uuid64) != GNB_UTC_NATIVE) return -1;
-    gnb_p2p_forward_payload_to_node(gnb_core, unified_forwarding_node, payload);
+    if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
     dst_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
 
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding from tun %llu=>%llu=>%llu seq=%"PRIu64" *>>\n", gnb_core->local_node->uuid64, dst_node->unified_forwarding_nodeid, dst_node->uuid64,  dst_node->unified_forwarding_send_seq);
@@ -143,8 +142,7 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
             continue;
         }
         unified_forwarding_frame_foot->unified_forwarding_nodeid = gnb_htonll(dst_node->unified_forwarding_nodeid);
-        if (gnb_utc_action(gnb_core, dst_node->uuid64) != GNB_UTC_NATIVE) return -1;
-    gnb_p2p_forward_payload_to_node(gnb_core, unified_forwarding_node, payload);
+        if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding with Multi-Path to tun %llu=>%llu=>%llu seq=%"PRIu64" *>>\n", gnb_core->local_node->uuid64, dst_node->uuid64, dst_node->unified_forwarding_nodeid, dst_node->unified_forwarding_send_seq);
         //最多转发5个节点
         if ( c >= 5 ) {

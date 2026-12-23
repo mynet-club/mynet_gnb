@@ -346,6 +346,10 @@ void gnb_send_address_list_through_all_sockets(gnb_core_t *gnb_core, gnb_address
 }
 
 void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t *address, gnb_payload16_t *payload, uint32_t interval_usec) {
+    gnb_send_detect_probe(gnb_core, 0, address, payload, interval_usec);
+}
+
+void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *address, gnb_payload16_t *payload, uint32_t interval_usec) {
     struct sockaddr_in  in;
     struct sockaddr_in6 in6;
     if ( 0 == address->port ) {
@@ -358,7 +362,14 @@ void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t
         in6.sin6_port = address->port;
         memcpy(&in6.sin6_addr, address->address.addr6, 16);
         for (i=0; i<gnb_core->conf->udp6_socket_num; i++) {
+            /* Do not hold the policy lock across probe pacing sleeps. */
+            gnb_path_lock(gnb_core->utc_policy);
+            if (peer && gnb_utc_action(gnb_core, peer) != GNB_UTC_NATIVE) {
+                gnb_path_unlock(gnb_core->utc_policy);
+                return;
+            }
             sendto(gnb_core->udp_ipv6_sockets[i], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6) );
+            gnb_path_unlock(gnb_core->utc_policy);
             GNB_SLEEP_MILLISECOND( interval_usec/1000 );
         }
     }
@@ -368,7 +379,14 @@ void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t
         in.sin_port = address->port;
         memcpy(&in.sin_addr, address->address.addr4, 4);
         for (i=0; i<gnb_core->conf->udp4_socket_num; i++) {
+            /* Do not hold the policy lock across probe pacing sleeps. */
+            gnb_path_lock(gnb_core->utc_policy);
+            if (peer && gnb_utc_action(gnb_core, peer) != GNB_UTC_NATIVE) {
+                gnb_path_unlock(gnb_core->utc_policy);
+                return;
+            }
             sendto(gnb_core->udp_ipv4_sockets[i], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
+            gnb_path_unlock(gnb_core->utc_policy);
             GNB_SLEEP_MILLISECOND( interval_usec/1000 );
         }
     }
@@ -537,7 +555,7 @@ finish:
     return address;
 }
 
-int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload, unsigned char addr_type_bits) {
+static int gnb_send_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload, unsigned char addr_type_bits) {
     /* Index service traffic keeps its native address; NODE frames are pair traffic. */
     if (payload->type == GNB_PAYLOAD_TYPE_NODE &&
         gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
@@ -563,7 +581,14 @@ finish:
     return 0;
 }
 
-int gnb_p2p_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
+int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload, unsigned char addr_type_bits) {
+    gnb_path_lock(gnb_core->utc_policy);
+    int rc = gnb_send_to_node_locked(gnb_core, node, payload, addr_type_bits);
+    gnb_path_unlock(gnb_core->utc_policy);
+    return rc;
+}
+
+static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
     int ret;
     gnb_address_list_t *static_address_list;
@@ -603,12 +628,27 @@ finish:
     return 0;
 }
 
+/* Check both the original destination and the actual next hop in the same
+ * policy snapshot. A native relay decision cannot survive a path change. */
+int gnb_forward_via(gnb_core_t *core, gnb_node_t *dst, gnb_node_t *via, gnb_payload16_t *payload) {
+    int rc = -1;
+    gnb_path_lock(core->utc_policy);
+    if (!dst || via == dst || gnb_utc_action(core, dst->uuid64) == GNB_UTC_NATIVE)
+        rc = gnb_p2p_forward_payload_to_node_locked(core, via, payload);
+    gnb_path_unlock(core->utc_policy);
+    return rc;
+}
+
+int gnb_p2p_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload) {
+    return gnb_forward_via(gnb_core, node, node, payload);
+}
+
 #define GNB_SEND_BY_UNSET    (0x0)
 #define GNB_SEND_BY_P2P_IPV6 (0x1)
 #define GNB_SEND_BY_P2P_IPV4 (0x2)
 #define GNB_SEND_BY_FWD_IPV6 (0x3)
 #define GNB_SEND_BY_FWD_IPV4 (0x4)
-void gnb_std_uf_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload) {
+static void gnb_std_uf_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload) {
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return;
     int ret;
     int send_flag = GNB_SEND_BY_UNSET;
@@ -660,6 +700,7 @@ try_to_standard_forwarding:
     if ( NULL == fwd_node ) {
         goto try_to_unified_forwarding;
     }
+    if (gnb_utc_send(gnb_core, fwd_node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return;
     if ( (fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && (fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) ) {
         if ( 0 == fwd_node->addr4_ping_latency_usec ) {
             send_flag = GNB_SEND_BY_FWD_IPV6;
@@ -712,6 +753,7 @@ try_to_unified_forwarding:
         return;
     }
     //如果对端的fwd_node 关闭了 std forwarding, payload 转过去后会被 drop 掉
+    if (gnb_utc_send(gnb_core, fwd_node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return;
     if ( (fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && (fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) ) {
         if ( 0 == fwd_node->addr4_ping_latency_usec ) {
             send_flag = GNB_SEND_BY_FWD_IPV6;
@@ -752,4 +794,10 @@ unified_forwarding:
         return;
     }
     return;
+}
+
+void gnb_std_uf_forward_payload_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload) {
+    gnb_path_lock(gnb_core->utc_policy);
+    gnb_std_uf_forward_payload_to_node_locked(gnb_core, node, payload);
+    gnb_path_unlock(gnb_core->utc_policy);
 }

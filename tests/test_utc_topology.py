@@ -408,6 +408,22 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
             return fields[0], int(fields[1]), int(fields[2]), int(fields[3])
         except (ValueError, AssertionError):
             raise AssertionError("malformed last_refusal: " + repr(info.get("last_refusal")))
+    def peer_status(online, expected_port=9002):
+        dump = run(binary_dir / "gnb_ctl", "-b", root / "1" / "gnb.map", "-s").stdout
+        peer = dump.split("node 2\n", 1)[1].split("\nnode ", 1)[0]
+        # A native multi-socket reply can legitimately update the port.
+        # Every learned port must belong to node 2, never to the bridge.
+        wan = peer.split("wan_ipv4 ", 1)[1].split()[0]
+        host, port = wan.split(":")
+        assert host == "10.250.0.2", wan
+        assert f"bind addr4[0.0.0.0:{port}]" in (root / "gnb2.log").read_text(), wan
+        if expected_port is not None:
+            assert int(port) == expected_port, (wan, expected_port)
+        latency = int(peer.split("addr4_ping_latency_usec:", 1)[1].split()[0])
+        stamp = int(peer.split("addr4_update_ts_sec:", 1)[1].split()[0])
+        return (("ipv4 Direct Point to Point" in peer) == online and
+                (latency > 0) == online and (stamp > 0) == online)
+
     def ping(a, b, success=True):
         at = time.time()
         if relay_host and a == 2 and not dual:
@@ -461,7 +477,7 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
             (directory / "node.conf").write_text(f"nodeid {n}\nsafe-index {'on' if safe_index else 'off'}\nlisten {19000 if n == 9000 else 9000+n}\nmulti-socket on\nifname gnb{n}\nctl-block {directory}/gnb.map\npid-file {directory}/gnb.pid\nipv4-only on\nunified-forwarding auto\nconsole-log-level 3\npf-log-level 3\nnode-log-level 3\nfile-log-level 0\nmtu 1280\n")
             if n == 9000:
                 with (directory / "node.conf").open("a") as f:
-                    f.write("set-tun off\nnode-worker off\nindex-worker off\nnode-detect-worker off\n")
+                    f.write("set-tun off\nindex-service-worker on\nnode-worker off\nindex-worker off\nnode-detect-worker off\n")
             (directory / "route.conf").write_text("".join(f"{i}|10.42.0.{9 if i == 9000 else i}|255.255.255.0\n" for i in participants))
             (directory / "address.conf").write_text("i|9000|10.250.0.5|19000\n" + "".join(f"n|{i}|10.250.0.{i}|900{i}\n" for i in range(1,4) if i != n))
         for n in participants:
@@ -1087,11 +1103,18 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
         outcomes["valid_encrypted_wrong_source_rejected_before_tun"] = "PASS"
 
 
+        wait_for(lambda: peer_status(True), timeout=20)
         # Delete A's config: only the selected pair blocks; C remains native.
         (root / "1" / "utc.conf").unlink()
         wait_for(lambda: applied(1, 1, "BLOCKED"))
+        assert peer_status(False)
+        blocked_at = time.time()
         ping(1, 2, False)
         ping(1, 3, not block_udp)
+        wire = [json.loads(line) for line in (root / "udp.jsonl").read_text().splitlines()]
+        assert not any(p[0] >= blocked_at and p[1] == "10.250.0.1" and
+                       p[3] == "10.250.0.2" for p in wire)
+        outcomes["blocked_pair_zero_native_udp"] = "PASS"
         outcomes["missing_config_blocks_pair_only"] = "PASS"
         policy(1, 2)
         policy(2, 2)
@@ -1138,11 +1161,14 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
         policy(1, 5, mode=0)
         policy(2, 5, mode=0)
         wait_for(lambda: applied(1, 5) and applied(2, 5))
-        # Native liveness is 37s PING + 10s sync; release must revalidate,
-        # not inherit a proxy PONG as proof of direct reachability.
+        # Release schedules a new native challenge. Both endpoints may switch asynchronously.
         wait_for(lambda: ns("1", "ping", "-c", "1", "-W", "1", "10.42.0.2", check=False).returncode == 0, timeout=55)
         ping(1, 2)
         ping(2, 1)
+        wait_for(lambda: peer_status(True, None), timeout=20)
+        direct_dump = run(binary_dir / "gnb_ctl", "-b", root / "1" / "gnb.map", "-s").stdout
+        direct_peer = direct_dump.split("node 2\n", 1)[1].split("\nnode ", 1)[0]
+        native_port = int(direct_peer.split("wan_ipv4 10.250.0.2:", 1)[1].split()[0])
         outcomes["explicit_release_restores_native_connectivity"] = "PASS"
         policy(1, 6, ttl=4)
         policy(2, 6, ttl=4)
@@ -1150,6 +1176,7 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
         wait_for(lambda: applied(1, 6, "BLOCKED") and applied(2, 6, "BLOCKED"), timeout=8)
         ping(1, 2, False)
         ping(1, 3, not block_udp)
+        assert peer_status(False, native_port)
         outcomes["idle_expiry_blocks_pair_preserves_third_peer"] = "PASS"
         old_boot = (root / "1" / "utc.status").read_text().splitlines()[0].split()[4]
         nodes[1].terminate()
@@ -1168,11 +1195,14 @@ def main(binary_dir, dual=False, safe_index=False, reference_binary_dir=None, ut
         ns("1", binary_dir / "gnb_ctl", "-b", root / "1" / "gnb.map", "-w", "core.flag=2")
         wait_for(lambda: (root / "1" / "utc.status").read_text().splitlines()[0].split()[4] != old_boot, timeout=120)
         wait_for(lambda: applied(1, 7, "BLOCKED", allow_new_boot=True))
+        assert peer_status(False)
         policy(1, 8)
         policy(2, 8)
         wait_for(lambda: applied(1, 8) and applied(2, 8))
         ping(1, 2)
         ping(2, 1)
+        wait_for(lambda: peer_status(True), timeout=20)
+        outcomes["shared_pong_reset_reprobe_preserves_wan"] = "PASS"
         outcomes["native_hot_restart_fresh_boot_writer_handoff"] = "PASS"
         nodes[1].terminate()
         nodes[1].wait(timeout=5)

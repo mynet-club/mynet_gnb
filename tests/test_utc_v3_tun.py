@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 
 def run(*argv, check=True):
@@ -43,7 +44,7 @@ def publish(directory, projection):
     staged.replace(directory / "utc.conf")
 
 
-def probe(fixture, binary, root, stack, a, port_a, b, port_b, relay):
+def probe(fixture, binary, close_peer, root, stack, a, port_a, b, port_b, relay):
     ids = (fixture.T_N178, fixture.T_N182)
     nodes = [root / f"gnb-{node}" for node in ids]
     # Hand over the two fixture UDP sockets to GNB. utcd's bind/target ports
@@ -67,6 +68,11 @@ def probe(fixture, binary, root, stack, a, port_a, b, port_b, relay):
         # No native peer address or index can carry the packets.
         (directory / "address.conf").write_text("")
 
+    # No route.conf entry for the test server. New TCP flows must pass the
+    # normal proxy PONG gate, including after withdrawal and reactivation.
+    (nodes[0] / "proxy.conf").write_text(
+        f"proxy on\nrole client\n[default]\nexit {ids[1]}\n")
+    (nodes[1] / "proxy.conf").write_text("proxy on\nrole server\ningress_open on\n")
     processes = [relay]
     ns = []
     for i, directory in enumerate(nodes):
@@ -108,17 +114,41 @@ def probe(fixture, binary, root, stack, a, port_a, b, port_b, relay):
                    if line.startswith("usage "))
         return tuple(map(int, row.split()[2:]))
 
+    def heartbeat(online):
+        dump = run(binary / "gnb_ctl", "-b", nodes[0] / "gnb.map", "-s").stdout
+        peer = dump.split(f"node {ids[1]}\n", 1)[1].split("\nnode ", 1)[0]
+        latency = int(peer.split("addr4_ping_latency_usec:", 1)[1].split()[0])
+        stamp = int(peer.split("addr4_update_ts_sec:", 1)[1].split()[0])
+        assert "wan_ipv4 0.0.0.0:0" in peer
+        return (("ipv4 Direct Point to Point" in peer) == online and
+                (latency > 0) == online and (stamp > 0) == online)
+
+    def proxy_tcp(online):
+        result = run(*ns[0], sys.executable, "-c",
+                     "import socket; s=socket.create_connection(('192.0.2.80', 8443), 2); "
+                     "assert s.recv(16) == b'proxy-ok'", check=False)
+        if online:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode != 0 and "timed out" in result.stderr, result.stderr
+
+    run(*ns[1], "ip", "addr", "add", "192.0.2.80/32", "dev", "gnb1")
+    run(*ns[0], "ip", "route", "add", "192.0.2.80/32", "dev", "gnb0")
+    server = spawn(stack, root / "proxy.log", *ns[1], sys.executable, "-c",
+                   "import socket\ns=socket.socket()\ns.bind(('192.0.2.80',8443))\ns.listen()\n"
+                   "while True:\n c,_=s.accept(); c.sendall(b'proxy-ok'); c.close()")
+    processes.append(server)
     start = frames("data1")
     for i in range(2):
         result = run(*ns[i], "ping", "-c", "3", "-w", "6", "-W", "1", f"10.42.0.{2-i}", check=False)
         print(result.stdout.strip(), flush=True)
         assert result.returncode == 0, result.stderr
-    fixture.wait_for(lambda: frames("data1") > start and all(min(usage(d)) > 0 for d in nodes),
-                     processes, label="Relay forwarding and both GNB tx/rx")
-    assert frames("ctrl1") == frames("ctrl2") == 0
-    print(f"PASS TUN over UTC v3, GNB tx/rx={[usage(d) for d in nodes]}, "
-          f"Relay frames {start}->{frames('data1')}, Ctrl frames 0")
-
+    fixture.wait_for(lambda: all(min(usage(d)) > 0 for d in nodes),
+                     processes, label="GNB tx/rx")
+    print(f"PASS TUN over UTC v3, GNB tx/rx={[usage(d) for d in nodes]}")
+    fixture.wait_for(lambda: heartbeat(True), processes, timeout=55, label="UTC shared PONG")
+    proxy_tcp(True)
+    print("PASS shared PONG, RTT and new proxy TCP flow without native addresses")
 
     # Omit one peer. TUN and UTC stay up but the GNB export must be blocked.
     # Restore the same listener under a newer generation and prove recovery.
@@ -131,6 +161,8 @@ def probe(fixture, binary, root, stack, a, port_a, b, port_b, relay):
                      processes, label="GNB projection withdrawn")
     result = run(*ns[0], "ping", "-c", "1", "-W", "1", "10.42.0.2", check=False)
     assert result.returncode == 1, result.stdout
+    assert heartbeat(False)
+    proxy_tcp(False)
     fields[4] = "3"
     peer = row.split()
     peer[3] = str(fixture.GEN_INIT + 1)
@@ -138,8 +170,16 @@ def probe(fixture, binary, root, stack, a, port_a, b, port_b, relay):
     fixture.wait_for(lambda: " APPLIED POLICY_LOADED " in state.read_text(),
                      processes, label="GNB projection restored")
     run(*ns[0], "ping", "-c", "2", "-w", "4", "-W", "1", "10.42.0.2")
+    fixture.wait_for(lambda: heartbeat(True), processes, timeout=10, label="fresh PONG")
+    proxy_tcp(True)
     assert all(p.poll() is None for p in processes)
-    print("PASS GNB withdrawal blocks TUN traffic, newer projection restores it")
+    print("PASS GNB withdrawal blocks TUN and proxy TCP, fresh projection restores both")
+
+    # utc-edge folds a lane's frame count into the public total in data_close.
+    close_peer()
+    fixture.wait_for(lambda: frames("data1") > start, [relay], label="closed lane frames")
+    assert frames("ctrl1") == frames("ctrl2") == 0
+    print(f"PASS Relay frames {start}->{frames('data1')}, Ctrl frames 0")
 
 
 def main():
@@ -158,9 +198,19 @@ def main():
     binary = args.utc_root.resolve() / "bin/linux"
     completed = False
 
+    class ProbeHarness(fixture.Harness):
+        def start(self, name, *a, **kw):
+            proc = super().start(name, *a, **kw)
+            if name == "n182":
+                nonlocal close_peer
+                close_peer = lambda: self.stop(proc)
+            return proc
+
+    close_peer = None
+
     def gnb_probe(*params):
         nonlocal completed
-        probe(fixture, args.binary_dir.resolve(), *params)
+        probe(fixture, args.binary_dir.resolve(), close_peer, *params)
         completed = True
 
     runners = argparse.Namespace(
@@ -168,9 +218,10 @@ def main():
         utcd=binary / "utcd", utc=binary / "utc", grant_runner=binary / "utc",
         roles=False, ctrl_outage=False, managed_rates=False, laravel_rates=None,
         direct_renew=False, budget=False, instance_lock=False, p6_seconds=0,
-        auto_renew=False, renew_unavailable=False, lifecycle=False,
+        auto_renew=False, renew_unavailable=False, lifecycle=False, stall=False,
         gnb_probe=gnb_probe)
     with tempfile.TemporaryDirectory(prefix="gnb-v3-") as root, ExitStack() as stack:
+        stack.enter_context(patch.object(fixture, "Harness", ProbeHarness))
         fixture.run(Path(root), runners, stack)
         assert completed, "UTC fixture must invoke the gnb_probe callback"
 

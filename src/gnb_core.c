@@ -338,6 +338,7 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
 #endif
 
 finish:
+    if (gnb_core->utc_policy) gnb_utc_bind_nodes(gnb_core->utc_policy, gnb_core->ctl_block->node_zone);
     return gnb_core;
 }
 
@@ -672,6 +673,8 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
         memcpy(&new_core_node->available_address6_list3_block, &node->available_address6_list3_block, sizeof(new_core_node->available_address6_list3_block));
         memcpy(&new_core_node->available_address4_list3_block, &node->available_address4_list3_block, sizeof(new_core_node->available_address4_list3_block));
         //如果新的配置了删除了 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 状态,旧的 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 就不要带过来
+        /* Restore addresses, but re-probe managed peers after reattaching UTC. */
+        if (gnb_utc_managed_peer(gnb_core_new->utc_policy, node->uuid64)) continue;
         new_core_node->udp_addr_status =  ( new_core_node->udp_addr_status &
                                             (GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)) |
                                             (node->udp_addr_status & ~(GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)
