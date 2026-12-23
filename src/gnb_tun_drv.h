@@ -52,7 +52,9 @@ extern gnb_tun_drv_t gnb_tun_drv_netbsd;
 extern gnb_tun_drv_t gnb_tun_drv_darwin;
 #endif
 
-#if defined(__linux__)
+#if defined(__ANDROID__)
+extern gnb_tun_drv_t gnb_tun_drv_android;
+#elif defined(__linux__)
 extern gnb_tun_drv_t gnb_tun_drv_linux;
 #endif
 

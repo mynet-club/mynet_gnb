@@ -168,9 +168,15 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
                      gnb_core->local_node->uuid64, node->uuid64, node->udp_addr_status, full_detect_time_difference, gnb_core->conf->full_detect_interval_sec, node->last_full_detect_sec);
             continue;
         }
+#ifdef __ANDROID__
+        int wait_ms = (int)(gnb_core->conf->address_detect_interval_usec / 1000);
+        gnb_android_worker_sleep_ms(gnb_detect_worker, wait_ms < 50 ? 50 : wait_ms);
+        if (!gnb_detect_worker->thread_worker_flag) return;
+#else
         if ( gnb_core->conf->address_detect_interval_usec > 0 ) {
             GNB_SLEEP_MILLISECOND( gnb_core->conf->address_detect_interval_usec/1000 );
         }
+#endif
         detect_node_set_address(gnb_detect_worker, node);
         if ( 0 == node->detect_addr4.s_addr ) {
             GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] detect_addr4=0 status=%d \n", 
@@ -190,6 +196,9 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
 
 static void* thread_worker_func( void *data ) {
     int ret;
+#ifdef __ANDROID__
+    pthread_setname_np(pthread_self(), "gnb_detect");
+#endif
     gnb_worker_t *gnb_detect_worker = (gnb_worker_t *)data;
     detect_worker_ctx_t *detect_worker_ctx = gnb_detect_worker->ctx;
     gnb_core_t *gnb_core = detect_worker_ctx->gnb_core;
@@ -200,15 +209,20 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&detect_worker_ctx->now_time_sec, &detect_worker_ctx->now_time_usec);
         if ( 0==gnb_core->index_address_ring.address_list->num ) {
-            GNB_SLEEP_MILLISECOND(1000);
+            GNB_WORKER_SLEEP(gnb_detect_worker, 1000);
             continue;
         }
         detect_worker_ctx->is_send_detect = 0;
         detect_loop(gnb_detect_worker);
         if ( detect_worker_ctx->is_send_detect ) {
+#ifdef __ANDROID__
+            // 移动端降低探测频率，避免高频唤醒
+            gnb_android_worker_sleep_ms(gnb_detect_worker, 100);
+#else
             GNB_SLEEP_MILLISECOND(1);
+#endif
         } else {
-            GNB_SLEEP_MILLISECOND(1000);
+            GNB_WORKER_SLEEP(gnb_detect_worker, 1000);
         }
     } while(gnb_detect_worker->thread_worker_flag);
     gnb_detect_worker->thread_worker_run_flag = 0;

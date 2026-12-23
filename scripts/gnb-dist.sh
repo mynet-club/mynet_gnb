@@ -218,13 +218,13 @@ fi
 echo "  version OK ($_work_ver)"
 
 _has_proxy_src=0
-[ -f "$WORK/src/gnb_proxy.c" ] && _has_proxy_src=1
+{ [ -f "$WORK/mynet/proxy/gnb_proxy.c" ] || [ -f "$WORK/src/gnb_proxy.c" ]; } && _has_proxy_src=1
 _has_features=0
 grep -qF 'Features: proxy' "$WORK/src/cli/gnb.c" 2>/dev/null && _has_features=1
 
 if [ "$FEATURES_MARK" = "present" ]; then
     if [ "$_has_proxy_src" -ne 1 ]; then
-        die "通道 $CHANNEL 期望已含 proxy 源码，但 $RELEASE_SOURCE_COMMIT 里没有 src/gnb_proxy.c"
+        die "通道 $CHANNEL 期望已含 proxy 源码，但 $RELEASE_SOURCE_COMMIT 里没有 gnb_proxy.c"
     fi
     if [ "$_has_features" -ne 1 ]; then
         die "通道 $CHANNEL 期望源码里有 Features 行，但 src/cli/gnb.c 没有 ——

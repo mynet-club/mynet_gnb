@@ -649,7 +649,7 @@ static void* thread_worker_func( void *data ) {
             sync_node(gnb_node_worker);
             node_worker_ctx->last_sync_ts_sec = node_worker_ctx->now_time_sec;
         }
-        GNB_SLEEP_MILLISECOND(150);
+        GNB_WORKER_SLEEP(gnb_node_worker, 150);
     } while(gnb_node_worker->thread_worker_flag);
     gnb_node_worker->thread_worker_run_flag = 0;
     return NULL;

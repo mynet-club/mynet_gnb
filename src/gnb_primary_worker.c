@@ -65,7 +65,16 @@ void bind_socket_if(gnb_core_t *gnb_core);
 
 gnb_pf_t* gnb_find_pf_mod_by_name(const char *name);
 
+#ifdef __ANDROID__
+#include "gnb_android_poll.h"
+#include <sys/eventfd.h>
+#endif
+
 typedef struct _primary_worker_ctx_t {
+#ifdef __ANDROID__
+    int stop_fd;
+    int started;
+#endif
     gnb_core_t *gnb_core;
     gnb_pf_core_t  *pf_core;
 
@@ -720,10 +729,17 @@ static void* udp_loop_thread_func( void *data ) {
 
 #ifdef __UNIX_LIKE_OS__
 static void* tun_udp_loop_thread_func(void *data) {
+#ifdef __ANDROID__
+    pthread_setname_np(pthread_self(), "gnb_primary");
+#endif
     gnb_worker_t *gnb_worker = (gnb_worker_t *)data;
     primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_pf_core_t  *pf_core = primary_worker_ctx->pf_core;
+#ifdef __ANDROID__
+    return gnb_android_poll(gnb_worker, gnb_core, pf_core, primary_worker_ctx->stop_fd,
+                            handle_udp, handle_tun);
+#else
     int n_ready;
     struct timeval timeout;
     fd_set readfds;
@@ -814,6 +830,7 @@ static void* tun_udp_loop_thread_func(void *data) {
     }
     gnb_worker->thread_worker_run_flag = 0;
     return NULL;
+#endif
 }
 #endif
 
@@ -874,8 +891,15 @@ static int start(gnb_worker_t *gnb_worker) {
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
 
 #ifdef __UNIX_LIKE_OS__
+#ifdef __ANDROID__
+    // Wake poll even when stop arrives just before the worker starts waiting.
+    primary_worker_ctx->stop_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    gnb_worker->thread_worker_flag = 1;
+    primary_worker_ctx->started = pthread_create(&primary_worker_ctx->tun_udp_loop_thread, NULL, tun_udp_loop_thread_func, gnb_worker) == 0;
+#else
     pthread_create(&primary_worker_ctx->tun_udp_loop_thread, NULL, tun_udp_loop_thread_func, gnb_worker);
     pthread_detach(primary_worker_ctx->tun_udp_loop_thread);
+#endif
 #endif
 
 #ifdef _WIN32
@@ -898,6 +922,13 @@ static int stop(gnb_worker_t *gnb_worker) {
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
     primary_worker->thread_worker_flag = 0;
+#ifdef __ANDROID__
+    if (primary_worker_ctx->stop_fd >= 0) eventfd_write(primary_worker_ctx->stop_fd, 1);
+    if (primary_worker_ctx->started) pthread_join(primary_worker_ctx->tun_udp_loop_thread, NULL);
+    if (primary_worker_ctx->stop_fd >= 0) close(primary_worker_ctx->stop_fd);
+    primary_worker_ctx->stop_fd = -1;
+    primary_worker_ctx->started = 0;
+#endif
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "try to stop %s ...\n", gnb_worker->name);
     #ifdef _WIN32
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] tun_loop_thread stoped...\n", primary_worker->name);

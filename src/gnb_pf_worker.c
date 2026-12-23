@@ -110,7 +110,7 @@ static void* thread_worker_func( void *data ) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_PF, "start %s success!\n", pf_worker->name);
     do{
         handle_queue(gnb_core, pf_worker);
-        GNB_SLEEP_MILLISECOND(100);
+        GNB_WORKER_SLEEP(pf_worker, 100);
     } while(pf_worker->thread_worker_flag);
     pf_worker->thread_worker_run_flag = 0;
     return NULL;

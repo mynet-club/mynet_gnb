@@ -18,6 +18,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <pthread.h>
+#include <unistd.h>
+#endif
 #include <sys/time.h>
 
 #include "gnb.h"
@@ -73,6 +77,9 @@ gnb_worker_t *gnb_worker_init(const char *name, gnb_core_t *gnb_core) {
     *gnb_worker = *gnb_worker_mod;
     gnb_worker->thread_worker_flag = 0;
     gnb_worker->thread_worker_run_flag = 0;
+#ifdef __ANDROID__
+    gnb_android_worker_init(gnb_worker, gnb_worker_mod != &gnb_primary_worker_mod);
+#endif
     gnb_worker->init(gnb_worker, gnb_core);
     return gnb_worker;
 }
@@ -82,6 +89,13 @@ void gnb_worker_wait_primary_worker_started(gnb_core_t *gnb_core) {
         if ( 1==gnb_core->primary_worker->thread_worker_run_flag ) {
             break;
         }
+#ifdef __ANDROID__
+        if ( NULL != gnb_core->ctl_block && NULL != gnb_core->ctl_block->core_zone &&
+             GNB_CORE_FLAG_STOP == gnb_core->ctl_block->core_zone->gnb_core_flag ) {
+            break;
+        }
+        usleep(1000);
+#endif
     } while(1);
 }
 
@@ -91,17 +105,24 @@ void gnb_worker_wait_worker_started(gnb_core_t *gnb_core, gnb_worker_t *worker) 
         if ( 1 == worker->thread_worker_run_flag ) {
             break;
         }
+#ifdef __ANDROID__
+        usleep(1000);
+#endif
     } while(1);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is started!\n", worker->name);
 }
 
 void gnb_worker_wait_worker_stoped(gnb_core_t *gnb_core, gnb_worker_t *worker) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] stoped...\n", worker->name);
+#ifdef __ANDROID__
+    gnb_android_worker_wait_stopped(worker);
+#else
     do {
         if ( 0 == worker->thread_worker_run_flag ) {
             break;
         }
     } while(1);
+#endif
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is stoped!\n", worker->name);
 }
 
@@ -114,6 +135,9 @@ void gnb_worker_sync_time(uint64_t *now_time_sec_ptr, uint64_t *now_time_usec_pt
 
 void gnb_worker_release(gnb_worker_t *gnb_worker, gnb_core_t *gnb_core) {
     gnb_worker->release(gnb_worker);
+#ifdef __ANDROID__
+    gnb_android_worker_destroy(gnb_worker);
+#endif
     gnb_heap_free(gnb_core->heap, gnb_worker);
     return;
 }

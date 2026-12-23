@@ -388,7 +388,7 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&index_service_worker_ctx->now_time_sec, &index_service_worker_ctx->now_time_usec);
         handle_recv_queue(gnb_core);
-        GNB_SLEEP_MILLISECOND(150);
+        GNB_WORKER_SLEEP(gnb_index_service_worker, 150);
     } while(gnb_index_service_worker->thread_worker_flag);
     gnb_index_service_worker->thread_worker_run_flag = 0;
     return NULL;

@@ -7,6 +7,14 @@ opengnb 构建与发行
 收到完整源码 ZIP 后运行 `make upstream-import FILE=/path/to/opengnb.zip`，
 再运行 `make upstream-diff`。详见[作者代码同步与集成](docs/upstream.md)。
 
+MyNet 扩展与 Android
+------------------
+
+- `src/`、`libs/` 保留作者布局。协议处理和转发路径的 UTC 鉴权仍在对应决策点调用。
+- `mynet/utc/` 保存 GNB 侧策略和状态处理，`mynet/proxy/` 保存代理配置与节点选择。新增公共扩展编译单元时更新 `mynet/extensions.list`，桌面、OpenWrt 和 Android 共享该清单。
+- `mynet/platform/android/` 维护 TUN、socket 保护回调、DNS、poll 和线程唤醒。Android 以 CMake OBJECT 目标 `gnb_core` 接入，JNI 和 VpnService 由兄弟仓库 `mynet_android` 提供。平台驱动不作为独立程序启动。
+- 修改上游 worker、主循环或节点结构后运行 `make upstream-verify`。其中 `tests/test_android_poll.c` 用管道模拟收包、空闲和停止信号。Android 仍需在编译机重新构建并做设备回归。
+
 源码身份与通道
 ------------
 
@@ -26,7 +34,7 @@ sh scripts/gnb-dist.sh --channel main --os linux --arch amd64 \
 
 ```
 git archive <release_source_commit> | tar -xf -     # 导出已固定的发行源码树
-→ 校验源码身份（version 相符、无 src/src/、src/gnb_proxy.c 与 Features: proxy 在不在）
+→ 校验源码身份（version 相符、无 src/src/、mynet/proxy/gnb_proxy.c 与 Features: proxy 在不在）
 → 按 OS 选 Makefile 编译四程序（gnb / gnb_ctl / gnb_es / gnb_crypto）
 → strip → 从产物二进制回读能力 → MANIFEST + SHA256SUMS → tgz
 ```
