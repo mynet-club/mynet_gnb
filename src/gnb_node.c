@@ -210,6 +210,7 @@ got_node_ring:
     if ( GNB_MULTI_ADDRESS_TYPE_SIMPLE_LOAD_BALANCE == gnb_core->conf->multi_forward_type ) {
         goto SIMPLE_LOAD_BALANCE;
     }
+
 SIMPLE_FAULT_TOLERANT:
     for ( i=0; i<node_ring->num; i++ ) {
         if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) &node_ring->nodes[i]->udp_addr_status ) {
@@ -217,6 +218,7 @@ SIMPLE_FAULT_TOLERANT:
         }
     }
     return node_ring->nodes[0];
+
 SIMPLE_LOAD_BALANCE:
     if ( gnb_core->conf->pf_worker_num > 0 ) {
         return node_ring->nodes[0];
@@ -622,6 +624,7 @@ send_by_ipv6:
         sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
         goto finish;
     }
+
 send_by_ipv4:
     ret = sendto(gnb_core->udp_ipv4_sockets[ node->socket4_idx ], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
 finish:
