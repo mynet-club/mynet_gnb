@@ -17,3 +17,13 @@ void gnb_extensions_detach(struct _gnb_core_t *core, int restarting);
 
 /* Native relay eligibility is only a candidate check, never a send permit. */
 int gnb_extensions_allow_relay(struct _gnb_core_t *core, uint64_t peer);
+
+/* Before worker startup only. Strings borrowed until detach. */
+typedef struct {
+    const char *directory, *boot_id, *reason;
+    int managed, applied;
+} gnb_utc_startup_t;
+int gnb_extensions_utc_startup(struct _gnb_core_t *core, int require_export,
+                               gnb_utc_startup_t *out);
+/* Caller owns the live core. Safe while workers update the policy. */
+int gnb_extensions_utc_usage(struct _gnb_core_t *core, uint64_t *tx, uint64_t *rx);

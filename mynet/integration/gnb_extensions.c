@@ -1,3 +1,4 @@
+#include <string.h>
 #include "gnb.h"
 #include "gnb_extensions.h"
 #include "gnb_proxy.h"
@@ -48,4 +49,30 @@ int gnb_extensions_allow_relay(gnb_core_t *core, uint64_t peer) {
     (void)peer;
     return 0;
 #endif
+}
+
+int gnb_extensions_utc_startup(gnb_core_t *core, int require_export,
+                               gnb_utc_startup_t *out) {
+    gnb_utc_service_t *svc = core ? core->utc_service : NULL;
+    if (!svc || !out) return -1;
+    if (require_export) svc->require_local_export = 1;
+    out->directory = svc->directory;
+    out->boot_id = svc->boot_id;
+    out->reason = svc->reason;
+    out->managed = svc->managed;
+    out->applied = svc->managed && !svc->fault && !strcmp(svc->reason, "APPLIED");
+    return 0;
+}
+
+int gnb_extensions_utc_usage(gnb_core_t *core, uint64_t *tx, uint64_t *rx) {
+    gnb_utc_table_t *table = core ? core->utc_policy : NULL;
+    if (!table || !tx || !rx) return -1;
+    *tx = *rx = 0;
+    pthread_mutex_lock(&table->lock);
+    for (size_t i = 0; i < table->count; ++i) {
+        *tx += table->entries[i].tx_bytes;
+        *rx += table->entries[i].rx_bytes;
+    }
+    pthread_mutex_unlock(&table->lock);
+    return 0;
 }
