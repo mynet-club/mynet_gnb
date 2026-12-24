@@ -1,5 +1,7 @@
 # GNB 平台与扩展的依赖边界
 
+> [长期约束与 P5–P9 规划](../../mynet_ctl/docs/knowledge-base/spec/opengnb-extension-architecture.md)。平台独立、扩展独立、承载可替换。公共 UTC 范围仅限客户端，MyNet 受管策略继续生效。
+
 ## 代码归属
 
 | 模块 | 负责 | 调用边界 |
