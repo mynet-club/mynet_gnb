@@ -51,7 +51,7 @@ Make 默认启用两项。以 macOS 为例，执行 `make -f Makefile.Darwin WIT
 
 Android 需要 CMake、Ninja 和 readelf。将本机的 src、libs、mynet、tests 以及 Android 宿主 cpp 目录同步到编译机独立目录，排除旧对象。默认读取同级 mynet_android 下的 JNI 工程，也可用 ANDROID_CPP 指定 cpp 目录。另在 Linux 执行 `make -C ../mynet_android test-smart-dns`。JNI 检查不嵌入 utcd，不验证 VpnService 授权或设备网络。
 
-iOS 默认使用同级 mynet_ios，也可用 IOS_ROOT 指定宿主根目录。测试只在临时副本中将旧的 src/gnb_proxy.c 替换为扩展清单，追加头文件目录，并在编译期将 Darwin 驱动符号映射到 iOS 驱动。链接探针模拟 Go DNS 接口。正式宿主仍需接入这些构建差异。SDK 链接未覆盖签名、真机 NetworkExtension 和网络切换。
+iOS 默认使用同级 mynet_ios，也可用 IOS_ROOT 指定宿主根目录。检查脚本把当前 GNB 工作树作为 MYNET_GNB_ROOT 传给未经修改的宿主脚本，在临时目录构建。正式宿主读取扩展清单，仅为 gnb_core.c 映射 iOS 驱动符号。每个静态库须引用 iOS 驱动、包含扩展入口且不引用 Darwin 驱动。链接探针模拟 Go DNS 接口。完整 App 和 PacketTunnel 另用真实 Go 静态库做无签名构建。以上检查均未覆盖设备授权、真机启动和网络切换。
 
 ### 首轮基线
 

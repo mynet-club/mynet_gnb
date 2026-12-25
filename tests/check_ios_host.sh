@@ -5,17 +5,10 @@ cd "$(dirname "$0")/.."
 ios=${IOS_ROOT:-../mynet_ios}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work"/{scripts,third_party}
-ln -s "$PWD" "$work/third_party/opengnb"
+mkdir "$work/scripts"
+cp "$ios/scripts/build_gnb_ios.sh" "$work/scripts/"
 cp -R "$ios/native" "$work/"
-# The current host uses the legacy single-file proxy and Apple driver selection.
-# Keep these build-only substitutions visible until the host migrates.
-sed -e '/^CFLAGS_COMMON=(/a\
-  -I"${GNB_DIR}/mynet/integration" -I"${GNB_DIR}/mynet/proxy" -I"${GNB_DIR}/mynet/utc"\
-  -Dgnb_tun_drv_darwin=gnb_tun_drv_ios
-' -e '/src\/gnb_proxy.c/d' -e '/^OBJS=()/i\
-while read -r file; do SOURCES+=("${GNB_DIR}/$file"); done < "${GNB_DIR}/mynet/extensions.list"
-' "$ios/scripts/build_gnb_ios.sh" > "$work/scripts/build_gnb_ios.sh"
+export MYNET_GNB_ROOT="$PWD"
 flags=(-DGNB_IOS_BUILD=1 -DNO_GZIP=1 -Isrc -Ilibs -Ilibs/zlib -Imynet/integration -Imynet/proxy -Imynet/utc -I"$ios/native")
 for mode in host iphoneos iphonesimulator; do
     bash "$work/scripts/build_gnb_ios.sh" "$mode"
@@ -26,6 +19,10 @@ for mode in host iphoneos iphonesimulator; do
             target=(-target "${SIM_ARCH:-$(uname -m)}-apple-ios15.0-simulator" -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)") ;;
     esac
     lib="$work/dist/$dir/libgnb_ios.a"
+    nm -g "$lib" > "$work/symbols"
+    grep -q ' U _gnb_tun_drv_ios$' "$work/symbols"
+    grep -q ' T _gnb_extensions_attach$' "$work/symbols"
+    if grep -q '_gnb_tun_drv_darwin$' "$work/symbols"; then exit 1; fi
     clang "${target[@]}" -I"$ios/native" tests/test_ios_host.c -Wl,-force_load,"$lib" -o "$work/$mode"
     if [ "$mode" = host ]; then "$work/host"; fi
     echo "PASS iOS bridge link $mode"
