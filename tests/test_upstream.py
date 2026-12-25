@@ -56,6 +56,11 @@ class Workflow(unittest.TestCase):
                 z.writestr("opengnb/" + p, text)
         return self.cmd("make", "upstream-import", FILE=str(self.archive), **kwargs)
 
+    def test_modified_translation_still_checked(self):
+        self.files["gnb_config/i18n/en.sh"] = 'T3_LBL_PA' + 'SSCODE="' + 'x'*16 + '"\n'
+        self.assertIn("A1", self.snapshot(fail=True))
+        self.assertEqual(self.rev("vendor/dev"), self.old)
+
     def test_merge(self):
         self.files["version"] = "next\n"
         self.snapshot()

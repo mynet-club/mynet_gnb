@@ -78,11 +78,42 @@ added_in_file() {
 }
 
 # 全量新增行（用于 A1/A2/C3 这类不分文件的红线）
+# Only the reviewed upstream translation blobs contain these 27 UI strings.
+# Keep the full diff for A2/C3. Changed translations still receive normal A1 checks.
+a1_lines() {
+  case "$1" in
+    gnb_config/i18n/*.sh) ;;
+    *) printf '%s\n' "$2"; return ;;
+  esac
+  if [ "$MODE" = staged ]; then
+    oid=$(git rev-parse ":$1")
+  else
+    oid=$(git hash-object -- "$1")
+  fi
+  case "$1:$oid" in
+    gnb_config/i18n/de.sh:e6cd4725122e4ab336c57276620d5c3962e1ca83) ;;
+    gnb_config/i18n/en.sh:c63a59f727137938b18cf2cf2cbf46d0db2bf1e3) ;;
+    gnb_config/i18n/es.sh:0bf42c2ea5c8d90a46ac42c96059804c33cdfa02) ;;
+    gnb_config/i18n/fr.sh:64649da27207026610dd7c77e90d206d2a87242f) ;;
+    gnb_config/i18n/it.sh:32a4fead4a651fb6b859092f68982f53c570ce9e) ;;
+    gnb_config/i18n/ja.sh:bc1e4f39779aa25885f434d20b48e21dd50dd10b) ;;
+    gnb_config/i18n/ko.sh:c84437e02837eb6ae93a3c91540d535d8ee71344) ;;
+    gnb_config/i18n/zh_CN.sh:dc89f7fb8e2c2ca9bf26bf8de887ec5eeefe2bcc) ;;
+    gnb_config/i18n/zh_TW.sh:f92bfb0bddf733569c4058f680b72ec0bb61c53e) ;;
+    *) printf '%s\n' "$2"; return ;;
+  esac
+  printf '%s\n' "$2" | sed -E '/^\+T3_(LBL|INFO|ERR)_PASSCODE="/d'
+}
 ADDED=""
+A1_ADDED=""
 for f in $FILES; do
+  lines=$(added_in_file "$f")
   ADDED="$ADDED
-$(added_in_file "$f")"
+$lines"
+  A1_ADDED="$A1_ADDED
+$(a1_lines "$f" "$lines")"
 done
+A1_ADDED=$(printf '%s\n' "$A1_ADDED" | grep -v 'GUARD-OK' || true)
 
 # 剔除带 GUARD-OK 的行（显式豁免），并记审计日志
 EXEMPTED=$(printf '%s\n' "$ADDED" | grep 'GUARD-OK' || true)
@@ -104,13 +135,13 @@ fi
 # 因为要求关键字前是**非字母**、且值必须是够长的引号字面量）。
 A1D="[^[:alpha:]](password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key)[^=]{0,24}=[[:space:]]*\"[^$\"][^\"]{7,}\""
 A1S="[^[:alpha:]](password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key)[^=]{0,24}=[[:space:]]*'[^']{8,}"
-if printf '%s\n' "$ADDED" | grep -qiE "$A1D" || printf '%s\n' "$ADDED" | grep -qiE "$A1S"; then
+if printf '%s\n' "$A1_ADDED" | grep -qiE "$A1D" || printf '%s\n' "$A1_ADDED" | grep -qiE "$A1S"; then
   bad "A1 硬编码凭据（identifier = 引号包裹的长字面量）"
   # ⚠️ 诊断必须用**与判定相同的严格正则**。此前这里用的是一条松得多的
   # `(password|…)[^=]*=`，于是打印出来的是 guard.sh 自己的正则定义行
   # （它们含 "password…=" 字样），真正违规的那一行反被淹掉 —— 指错方向的
   # 诊断比没有诊断更糟，它会把人送去查守护本身。
-  printf '%s\n' "$ADDED" | grep -iE "$A1D|$A1S" | head -5 | sed 's/^/      /'
+  printf '%s\n' "$A1_ADDED" | grep -iE "$A1D|$A1S" | head -5 | sed 's/^/      /'
 else
   ok "A1 无硬编码凭据"
 fi
