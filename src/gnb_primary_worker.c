@@ -453,7 +453,7 @@ static gnb_worker_queue_data_t* make_worker_send_queue_data(gnb_worker_t *worker
     return send_queue_data;
 }
 
-static void handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t socket_idx, int af) {
+static ssize_t handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t socket_idx, int af) {
     ssize_t n_recv;
     uint16_t payload_size;
     gnb_sockaddress_t node_addr_st;
@@ -471,7 +471,7 @@ static void handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t soc
         pf_worker = select_pf_worker(gnb_core);
         receive_queue_data = (gnb_worker_queue_data_t *)gnb_ring_buffer_fixed_push(pf_worker->ring_buffer_in);
         if ( NULL == receive_queue_data ) {
-            return;
+            return 0;
         }
         inet_payload = &receive_queue_data->data.node_in.payload_st;
     }
@@ -584,7 +584,7 @@ skip_tun:
         goto finish;
     }
 finish:
-    return;
+    return n_recv;
 }
 
 static ssize_t handle_tun(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core) {

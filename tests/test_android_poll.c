@@ -29,10 +29,11 @@ static ssize_t tun(gnb_core_t *core, gnb_pf_core_t *pf) {
     return 1;
 }
 
-static void udp(gnb_core_t *core, gnb_pf_core_t *pf, uint8_t idx, int family) {
+static ssize_t udp(gnb_core_t *core, gnb_pf_core_t *pf, uint8_t idx, int family) {
     (void)pf;
     assert(idx == 0 && (family == AF_INET6 || family == AF_INET));
     consume(family == AF_INET6 ? core->udp_ipv6_sockets[idx] : core->udp_ipv4_sockets[idx]);
+    return 1;
 }
 
 int main(void) {

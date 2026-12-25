@@ -543,7 +543,7 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 	gnb_core->primary_worker->stop(gnb_core->primary_worker);
 
 #ifdef __UNIX_LIKE_OS__
-	gnb_worker_wait_worker_stoped(gnb_core, gnb_core->primary_worker);
+	gnb_worker_wait_worker_stopped(gnb_core, gnb_core->primary_worker);
 #endif
 
 	if ( gnb_core->conf->activate_tun ) {
@@ -552,7 +552,7 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 #else
 		for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
 			gnb_core->pf_worker_ring->worker[i]->stop(gnb_core->pf_worker_ring->worker[i]);
-			gnb_worker_wait_worker_stoped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
+			gnb_worker_wait_worker_stopped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
 		}
 #endif
 		gnb_core->drv->close_tun(gnb_core);
@@ -569,19 +569,19 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 #else
 	if ( gnb_core->conf->activate_index_worker ) {
 		gnb_core->index_worker->stop(gnb_core->index_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->index_worker);
 	}
 	if ( gnb_core->conf->activate_detect_worker ) {
 		gnb_core->detect_worker->stop(gnb_core->detect_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->detect_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->detect_worker);
 	}
 	if ( gnb_core->conf->activate_index_service_worker ) {
 		gnb_core->index_service_worker->stop(gnb_core->index_service_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_service_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->index_service_worker);
 	}
 	if ( gnb_core->conf->activate_node_worker ) {
 		gnb_core->node_worker->stop(gnb_core->node_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->node_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->node_worker);
 	}
 #endif
 
