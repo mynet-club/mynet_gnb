@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "gnb.h"
+#include "gnb_frame_valid.h"
 #include "gnb_utc.h"
 #include "gnb_extensions.h"
 
@@ -493,7 +494,7 @@ skip_tun:
     }
 
     if ( n_recv < GNB_PAYLOAD16_HEAD_SIZE ||
-         !gnb_utc_frame_valid(inet_payload, (size_t)n_recv) ) {
+         !gnb_frame_valid(inet_payload, (size_t)n_recv) ) {
         goto finish;
     }
     
