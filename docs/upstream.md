@@ -67,3 +67,31 @@ git rev-parse 'd23ddd0^{tree}'
 将来按版本交付源码补丁时，基准应固定为作者允许分发的精确提交。若两个补丁需要同一处挂接，先单独维护最小公共适配，再让 Proxy 和 UTC 分别依赖它。每个独立补丁包都应附带它需要的公共适配及应用顺序，组合安装只应用一次。对授权、租约和受管历史的检查必须随 UTC 完整保留。安装 UTC 的环境不能通过移除模块自动回退到原生转发。
 
 验收需从干净的对应上游树分别验证原版、仅 Proxy、仅 UTC、两者共存，逐组检查应用、构建、实际功能和回退。UTC 的 GNB 补丁还要注明配套端点及控制面版本。上述四组验证和独立导出尚未实现。私下开发快照的分发范围须与作者核对。
+
+## 前一版 Dev 尚未合入 main 时继续同步
+
+在已验证的上一版 integration/opengnb-<作者提交前12位> 干净工作树执行。先核对作者包完整性和上一版提交。保留独立分支，不在 vendor/dev 上做产品适配。
+
+```sh
+previous=$(git branch --show-current)
+make upstream-import FILE="$HOME/Downloads/opengnb.zip"
+make upstream-diff FROM_INTEGRATION=1
+# 看完预演再继续。确认确有新快照，且冲突范围符合预期。
+make upstream-merge FROM_INTEGRATION=1
+# 逐处核对冲突与自动合并的调用点，解决后 git add 对应文件。
+make upstream-verify
+# 验证通过且仍有 MERGE_HEAD 时提交，保留两位父提交。
+git commit --no-edit
+git merge-base HEAD vendor/dev
+```
+
+显式指定 FROM_INTEGRATION=1 时从当前集成分支另建新版分支，核对共同祖先与上次分支名。默认入口仍以 main 为准。此次增量不包含 main 后来的独立提交，正式回主线前另行核对。中止未提交合并可执行 `git merge --abort` 和 `git switch "$previous"`。预演没有新提交时直接结束。
+
+### 首次融合记录
+
+作者 db5c54b，集成分支 integration/opengnb-db5c54bf4055，合并提交 4ae0a4d。可用 `git show --remerge-diff 4ae0a4d` 回看冲突处理。Git 本机已记录本次冲突解法，未开启全局自动套用。后续以合并历史为准。
+
+- 采用作者 CIDR 选路，未命中才进入已有 Proxy 选择。保留实际 TTL 长度拷贝。Windows 采用 Wintun 事件循环，Android 继续走独立 poll 和停止唤醒。保留扩展启停和受管热重启约束。
+- 统一转发和 UR0 按新版互斥。原生来源验证上一跳 IP，受管来源匹配有效策略的端点和端口。两者共用单次入口策略判断，受管流量不写入原生回程中继。未改变中继出口的目标策略。未增加旧探测帧兼容。作者配置向导中 9 处行尾双空格改用显式 Markdown 换行标记。
+- 快查用 `make -C tests check-forwarding`。完整验证还使用历史 Proxy 用例直接编译当前源码，和原有历史补丁重放分别验证。macOS 强制重建用 `make -B -j4 -f Makefile.Darwin all`，再核对 `./gnb --version`。平台实机和新旧混组要单独验证。
+- 首次归档的准备工具单独保存在 maintenance/dev-20261225，限定 25 日原包摘要。不得用于补齐未知版本的缺失文件。产品发行锁未随融合变更。

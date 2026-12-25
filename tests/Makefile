@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/utc/gnb_utc.h ../mynet/utc/gnb_utc_service.h ../mynet/utc/g
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
 	$(OUT)/test_utc_service \
@@ -58,6 +58,7 @@ $(OUT)/test_frame_valid: test_frame_valid.c ../src/gnb_frame_valid.h ../src/gnb_
 	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src $< -o $@
 
 check: $(TESTS)
+	$(OUT)/test_proxy_current
 	$(OUT)/test_utc_forwarding
 	$(OUT)/test_frame_valid
 	$(OUT)/test_android_driver
@@ -96,3 +97,11 @@ $(OUT)/test_utc_forwarding: $(OUT)/test_utc_forwarding.o $(FORWARD_SRCS) $(UTC_S
 .PHONY: check-forwarding
 check-forwarding: $(OUT)/test_utc_forwarding
 	$(OUT)/test_utc_forwarding
+
+# Reuse the historical fixtures against today's Proxy and integration sources.
+PROXY_FIXTURE := ../packages/1.6.8-dev/p1-route-proxy/tests
+PROXY_CURRENT := $(PROXY_FIXTURE)/test_proxy_conf.c $(PROXY_FIXTURE)/stubs.c \
+                 ../mynet/proxy/gnb_proxy.c ../mynet/integration/gnb_extensions.c
+$(OUT)/test_proxy_current: $(PROXY_CURRENT) $(FORWARD_HDRS) | $(OUT)
+	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) \
+		-ffunction-sections -fdata-sections $(PROXY_CURRENT) -pthread $(FORWARD_LD) -o $@
