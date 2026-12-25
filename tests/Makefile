@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/utc/gnb_utc.h ../mynet/utc/gnb_utc_service.h ../mynet/utc/g
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
 	$(OUT)/test_utc_service \
@@ -58,6 +58,7 @@ $(OUT)/test_frame_valid: test_frame_valid.c ../src/gnb_frame_valid.h ../src/gnb_
 	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src $< -o $@
 
 check: $(TESTS)
+	$(OUT)/test_utc_forwarding
 	$(OUT)/test_frame_valid
 	$(OUT)/test_android_driver
 	$(OUT)/test_extensions
@@ -72,4 +73,26 @@ check: $(TESTS)
 	$(OUT)/test_utc_epoch
 
 clean:
-	rm -f $(TESTS)
+	rm -f $(TESTS) $(OUT)/test_utc_forwarding.o
+
+# Link only the production paths exercised by the loopback fixture.
+FORWARD_SRCS := $(addprefix ../src/gnb_,node.c primary_worker.c unified_forwarding.c \
+                address.c payload16.c hash32.c alloc.c log.c time.c) ../libs/hash/murmurhash.c
+FORWARD_HDRS := $(UTC_HDRS) $(wildcard ../src/*.h ../mynet/integration/*.h ../mynet/proxy/*.h)
+FORWARD_FLAGS := $(PRODUCT_FLAGS) -std=gnu11 -I../src -I../libs -DNO_GZIP=1
+ifeq ($(shell uname -s),Darwin)
+FORWARD_LD := -Wl,-dead_strip
+else
+FORWARD_LD := -Wl,--gc-sections
+endif
+
+$(OUT)/test_utc_forwarding.o: test_utc_forwarding.c $(FORWARD_HDRS) | $(OUT)
+	$(CC) $(filter-out -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) -c $< -o $@
+
+$(OUT)/test_utc_forwarding: $(OUT)/test_utc_forwarding.o $(FORWARD_SRCS) $(UTC_SRCS) $(FORWARD_HDRS)
+	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) \
+		-ffunction-sections -fdata-sections $< $(FORWARD_SRCS) $(UTC_SRCS) -pthread $(FORWARD_LD) -o $@
+
+.PHONY: check-forwarding
+check-forwarding: $(OUT)/test_utc_forwarding
+	$(OUT)/test_utc_forwarding
