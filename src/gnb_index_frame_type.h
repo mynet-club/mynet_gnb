@@ -158,7 +158,6 @@ typedef struct _detect_addr_frame_t {
         gnb_uuid_t dst_uuid64;           //目的方的uuid64,可选
         uint64_t src_ts_usec;            //发送方的时间戳
         char text[32];
-        char attachment[INDEX_ATTACHMENT_SIZE];
     } data;
     unsigned char src_sign[ED25519_SIGN_SIZE];
     gnb_uuid_t  node_uuid64;

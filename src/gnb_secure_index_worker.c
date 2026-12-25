@@ -290,11 +290,12 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     index_nodeid = gnb_ntohll(push_addr_frame->index_node_uuid64);
     index_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, index_nodeid);
-    if ( NULL==index_node ) {
-        GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_push_addr_frame error index nodeid=%llu not found %s\n",
+    if ( NULL == index_node || !(index_node->type & GNB_NODE_TYPE_IDX) ) {
+        GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_push_addr_frame error index nodeid=%llu not found or not idx %s\n",
                  index_nodeid,
-                 gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure)
+                 gnb_sockaddress_port_str(node_addr, address_string1, gnb_core->conf->addr_secure)
         );
+        return;
     }
     if ( !ed25519_verify(push_addr_frame->src_sign, (void *)&push_addr_frame->data, sizeof(struct push_addr_frame_data), index_node->public_key) ) {
         GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_push_addr_frame error invalid signature index nodeid=%llu %s\n",
@@ -493,6 +494,13 @@ static void handle_echo_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     index_nodeid = gnb_ntohll(echo_addr_frame->index_node_uuid64);
     index_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, index_nodeid);
+    if ( NULL == index_node || !(index_node->type & GNB_NODE_TYPE_IDX) ) {
+        GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_echo_addr_frame error index nodeid=%llu not found or not idx %s\n",
+                 index_nodeid,
+                 gnb_sockaddress_port_str(sockaddress, address_string1, gnb_core->conf->addr_secure)
+        );
+        return;
+    }
     if ( !ed25519_verify(echo_addr_frame->src_sign, (void *)&echo_addr_frame->data, sizeof(struct echo_addr_frame_data), index_node->public_key) ) {
         GNB_LOG2(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_echo_addr_frame invalid signature index nodeid=%llu %s\n",
                  index_nodeid,
@@ -578,12 +586,13 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     xor_crypto(src_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
     gnb_uuid_t src_uuid64 = gnb_ntohll(detect_addr_frame->data.src_uuid64);
     gnb_uuid_t dst_uuid64 = gnb_ntohll(detect_addr_frame->data.dst_uuid64);
-    if ( src_uuid64 != node_uuid64 ) {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_detect_addr_frame error invalid src=%llu dst=%llu node_uuid64=%llu %s\n",
+    if ( src_uuid64 != node_uuid64 || dst_uuid64 != gnb_core->local_node->uuid64 ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_detect_addr_frame error invalid src=%llu dst=%llu local=%llu node_uuid64=%llu %s\n",
                  src_uuid64,
                  dst_uuid64,
+                 gnb_core->local_node->uuid64,
                  node_uuid64,
-                 gnb_sockaddress_port_str(sockaddress,address_string1,gnb_core->conf->addr_secure)
+                 gnb_sockaddress_port_str(sockaddress, address_string1, gnb_core->conf->addr_secure)
         );
         return;
     }
@@ -671,7 +680,7 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
         send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e');
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "ECHO DETECT -> node[%llu] idx[%u]%s\n",
                  src_uuid64,
-                 src_node->socket4_idx,
+                 address->socket_idx,
                  gnb_address_port_str(address,address_string1,gnb_core->conf->addr_secure)
         );
     }

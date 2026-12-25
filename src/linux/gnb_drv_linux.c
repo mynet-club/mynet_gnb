@@ -96,6 +96,7 @@ static void setifmtu(char *if_name,int mtu) {
     ifr.ifr_mtu = mtu;
     if ( (socket_fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0 ) {
         perror("socket ");
+        return;
     }
     int ret = ioctl(socket_fd, SIOCSIFMTU, &ifr);
     if ( -1==ret ) {
@@ -117,15 +118,18 @@ static int set_addr4(char *interface_name, char *ip, char *netmask) {
     memset(&ifr, 0, sizeof(struct ifreq));
     strncpy(ifr.ifr_name, interface_name, IFNAMSIZ);
     if ( 1 != inet_pton(AF_INET, ip, &addr.sin_addr) ) {
+        close(socket_fd);
         return  -1;
     }
     addr.sin_family = AF_INET;
     memcpy(&ifr.ifr_addr, &addr, sizeof(struct sockaddr_in));
     if ( ioctl(socket_fd, SIOCSIFADDR, &ifr) < 0 ) {
         perror("ioctl addr4 SIOCSIFADDR");
+        close(socket_fd);
         exit(1);
     }
     if ( 1 != inet_pton(AF_INET, netmask, &netmask_addr.sin_addr) ) {
+        close(socket_fd);
         return  -1;
     }
     netmask_addr.sin_family = AF_INET;
@@ -176,10 +180,12 @@ static int interface_up(char *interface_name) {
     short flag;
     flag = IFF_UP;
     if ( ioctl(socket_fd, SIOCGIFFLAGS, &ifr) < 0 ) {
+        close(socket_fd);
         return -2;
     }
     ifr.ifr_ifru.ifru_flags |= flag;
     if ( ioctl(socket_fd, SIOCSIFFLAGS, &ifr) < 0 ) {
+        close(socket_fd);
         return -3;
     }
     close(socket_fd);

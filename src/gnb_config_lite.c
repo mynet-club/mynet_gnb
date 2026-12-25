@@ -25,6 +25,7 @@ char * check_domain_name(char *host_string);
 char * check_node_route(char *config_line_string);
 gnb_node_t * gnb_node_init(gnb_core_t *gnb_core, gnb_uuid_t uuid64);
 int gnb_test_field_separator(char *config_string);
+int gnb_parse_route4_config_line(const char *line_buffer, gnb_uuid_t *uuid64_out, char *ipv4_str_out, uint32_t *addr4_out, uint32_t *netmask_out, int *prefix_len_out);
 
 static char* gnb_string_pattern(char *in_buf, char delimiter, char *out_buf, size_t *out_buf_size) {
     char *p;
@@ -59,7 +60,7 @@ static char* gnb_string_pattern(char *in_buf, char delimiter, char *out_buf, siz
 static void setup_node_address(gnb_core_t *gnb_core, char *node_address_string) {
     int ret;
     char *p = node_address_string;
-    char line_buffer[1024];
+    char line_buffer[1024 + 1];
     size_t line_buffer_size;
     gnb_node_t *node;
     gnb_address_t address_st;
@@ -99,11 +100,15 @@ static void setup_node_address(gnb_core_t *gnb_core, char *node_address_string) 
         address_st.port = htons(port);
         if ( NULL != strchr(host_string, '.') ) {
             //ipv4
-            inet_pton(AF_INET, host_string, (struct in_addr *)&address_st.m_address4);
+            if ( 1 != inet_pton(AF_INET, host_string, (struct in_addr *)&address_st.m_address4) ) {
+                continue;
+            }
             address_st.type = AF_INET;
         } else if ( NULL != strchr(host_string, ':') ) {
             //ipv6
-            inet_pton(AF_INET6, host_string, (struct in_addr *)&address_st.m_address6);
+            if ( 1 != inet_pton(AF_INET6, host_string, (struct in_addr *)&address_st.m_address6) ) {
+                continue;
+            }
             address_st.type = AF_INET6;
         } else {
             continue;
@@ -157,7 +162,6 @@ static void setup_node_address(gnb_core_t *gnb_core, char *node_address_string) 
 }
 
 static void setup_node_route(gnb_core_t *gnb_core, char *node_route_string) {
-    int ret;
     char *p = node_route_string;
     char line_buffer[1024+1];
     size_t line_buffer_size;
@@ -165,12 +169,16 @@ static void setup_node_route(gnb_core_t *gnb_core, char *node_route_string) {
     uint32_t tun_addr4;
     uint32_t tun_subnet_addr4;
     uint32_t tun_netmask_addr4;
+    int prefix_len;
+    int is_host_tun_ip;
     char tun_ipv4_string[INET_ADDRSTRLEN+1];
-    char tun_netmask_string[INET_ADDRSTRLEN+1];
     char tun_ipv6_string[INET6_ADDRSTRLEN+1];
-    int num;
     gnb_node_t *node;
-    char netmask_class;
+    gnb_temp_cidr_table_stack_t temp_cidr_stack;
+
+    memset(&temp_cidr_stack, 0, sizeof(gnb_temp_cidr_table_stack_t));
+    temp_cidr_stack.list.size = GNB_CIDR_MAX_PREFIX_LEN + 1;
+
     gnb_core->node_nums = 0;
 
     do {
@@ -182,53 +190,54 @@ static void setup_node_route(gnb_core_t *gnb_core, char *node_route_string) {
         if ( NULL != check_node_route(line_buffer) ) {
             continue;
         }
-        ret = gnb_test_field_separator(line_buffer);
-        if ( GNB_CONF_FIELD_SEPARATOR_TYPE_SLASH == ret ) {
-            num = sscanf(line_buffer,"%llu/%16[^/]/%16[^/]", &uuid64, tun_ipv4_string, tun_netmask_string);
-        } else if ( GNB_CONF_FIELD_SEPARATOR_TYPE_VERTICAL == ret ) {
-            num = sscanf(line_buffer,"%llu|%16[^|]|%16[^|]", &uuid64, tun_ipv4_string, tun_netmask_string);
-        } else {
-            num = 0;
-        }
-        if ( 3 != num ) {
+        if ( 0 != gnb_parse_route4_config_line(line_buffer, &uuid64, tun_ipv4_string, &tun_addr4, &tun_netmask_addr4, &prefix_len) ) {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "invalid lite route config: '%s'\n", line_buffer);
             continue;
         }
         node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, uuid64);
-        if ( NULL==node ) {
+        if ( NULL == node ) {
+            if ( gnb_core->node_nums >= 256 ) {
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "lite mode max node num(256) exceeded, skip node=%llu\n", uuid64);
+                continue;
+            }
             node = gnb_node_init(gnb_core, uuid64);
             GNB_HASH32_UINT64_SET(gnb_core->uuid_node_map, uuid64, node);
             gnb_core->node_nums++;
         }
-        inet_pton(AF_INET, tun_ipv4_string, (struct in_addr *)&tun_addr4);
-        inet_pton(AF_INET, tun_netmask_string, (struct in_addr *)&tun_netmask_addr4);
         tun_subnet_addr4 = tun_addr4 & tun_netmask_addr4;
-        char *p = (char *)&tun_addr4;
-        //根据ip地址最后一位判断是主机还是网络，如果是主机就作为 tun 的ip
-        if ( 0 != p[3] && 0 == node->tun_addr4.s_addr ) {
-            //tun_addr4 当前版本只能被设一次，今后可能会支持多个虚拟ip
+        char *p_byte = (char *)&tun_addr4;
+        is_host_tun_ip = 0;
+        if ( 0 == node->tun_addr4.s_addr ) {
+            if ( prefix_len > 0 && prefix_len < 32 ) {
+                if ( tun_addr4 != tun_subnet_addr4 ) {
+                    is_host_tun_ip = 1;
+                }
+            } else if ( 32 == prefix_len && 0 != p_byte[3] ) {
+                is_host_tun_ip = 1;
+            }
+        }
+        if ( is_host_tun_ip ) {
+            // tun_addr4 当前版本只能被设一次，今后可能会支持多个虚拟ip
             node->tun_addr4.s_addr = tun_addr4;
             node->tun_netmask_addr4.s_addr = tun_netmask_addr4;
             node->tun_subnet_addr4.s_addr = tun_subnet_addr4;
             snprintf(tun_ipv6_string, INET6_ADDRSTRLEN, "64:ff9b::%s", tun_ipv4_string);
             inet_pton(AF_INET6, tun_ipv6_string, (struct in6_addr *)&node->tun_ipv6_addr);
             GNB_HASH32_UINT32_SET(gnb_core->ipv4_node_map, node->tun_addr4.s_addr, node);
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "lite route set node=%llu host tun_addr4=%s/%d netmask=%s\n",
+                     node->uuid64, GNB_IN4_ADDR_PLAINTEXT1(&node->tun_addr4.s_addr),
+                     prefix_len, GNB_IN4_ADDR_PLAINTEXT2(&node->tun_netmask_addr4.s_addr));
         } else {
-            netmask_class = get_netmask_class(tun_netmask_addr4);
-            if ( 'c' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subnetc_node_ring_map, tun_subnet_addr4, node);
-            }
-            if ( 'b' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subnetb_node_ring_map, tun_subnet_addr4, node);
-            }
-            if ( 'a' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subneta_node_ring_map, tun_subnet_addr4, node);
-            }
+            gnb_add_temp_cidr_routenode_ring(gnb_core, &temp_cidr_stack.list, prefix_len, tun_subnet_addr4, node);
         }
-    } while(1);
+    } while (1);
+
+    gnb_commit_cidr_route_table_list(gnb_core, &temp_cidr_stack.list);
 }
 
 void gnb_config_lite(gnb_core_t *gnb_core) {
-    char index_node_address_string[1024];
+    /* 预留 "i|0|" 前缀空间（4 字节），完整容纳最长 1023 字节的 item_buffer */
+    char index_node_address_string[1024 + 8];
     int i;
     if ( NULL == gnb_conf_ext_lite.node_route_string ) {
         gnb_conf_ext_lite.node_route_string = "1001|10.1.0.1|255.255.0.0,1002|10.1.0.2|255.255.0.0,1003|10.1.0.3|255.255.0.0,1004|10.1.0.4|255.255.0.0,1005|10.1.0.5|255.255.0.0";
@@ -243,13 +252,26 @@ void gnb_config_lite(gnb_core_t *gnb_core) {
         exit(1);
     }
     if ( NULL != gnb_conf_ext_lite.index_address_string ) {
-        snprintf(index_node_address_string,1024,"i|0|%s", gnb_conf_ext_lite.index_address_string);
-        for ( i=0; i < strlen(index_node_address_string); i++ ) {
-            if ( '/' == index_node_address_string[i]  ) {
-                index_node_address_string[i] = '|';
+        char *p = gnb_conf_ext_lite.index_address_string;
+        char item_buffer[1024];
+        size_t item_buffer_size;
+        do {
+            item_buffer_size = sizeof(item_buffer) - 1;
+            p = gnb_string_pattern(p, ',', item_buffer, &item_buffer_size);
+            if ( NULL == p ) {
+                break;
             }
-        }
-        setup_node_address(gnb_core, index_node_address_string);
+            if ( 0 == item_buffer_size ) {
+                continue;
+            }
+            snprintf(index_node_address_string, sizeof(index_node_address_string), "i|0|%s", item_buffer);
+            for ( i = 0; '\0' != index_node_address_string[i]; i++ ) {
+                if ( '/' == index_node_address_string[i] ) {
+                    index_node_address_string[i] = '|';
+                }
+            }
+            setup_node_address(gnb_core, index_node_address_string);
+        } while ( '\0' != *p );
     }
     if ( NULL != gnb_conf_ext_lite.node_address_string ) {
         setup_node_address(gnb_core, gnb_conf_ext_lite.node_address_string);

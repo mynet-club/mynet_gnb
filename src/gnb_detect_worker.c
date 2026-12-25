@@ -77,11 +77,14 @@ static void detect_node_address(gnb_worker_t *gnb_detect_worker, gnb_node_t *nod
     snprintf(detect_addr_frame->data.text,32,"[%llu]FULL_DETECT[%llu]", gnb_core->local_node->uuid64, node->uuid64);
     if ( 1 == gnb_core->conf->safe_index && 0 == gnb_core->conf->lite_mode ) {
         dst_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, node->uuid64);
-        if ( NULL==dst_node ) {
+        if ( NULL == dst_node ) {
             GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "SEND DETECT ADDR dst=%llu nodeid not found!\n", node->uuid64);
             return;
         }
         xor_crypto(dst_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
+    }
+    /* 非 Lite 模式下普通索引与安全索引均需签名，对端 handle_detect_addr_frame 强制验签 */
+    if ( 0 == gnb_core->conf->lite_mode ) {
         ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
     }
     detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
@@ -97,36 +100,49 @@ static void detect_node_address(gnb_worker_t *gnb_detect_worker, gnb_node_t *nod
     );
 }
 
+/*
+ * 全端口地址探测步进策略（配合 detect_loop 每次推进 1 个待探测端口）：
+ * 1. 每个远端节点在 detect_address4_block 中最多保存 3 个候选公网 IPv4 槽位（下标 0~2），
+ *    对每个有效槽位按 [port_detect_start .. port_detect_end] 依次递增探测（默认 1024~65535）。
+ * 2. 端口推进顺序：
+ *    - 初始/小于起始端口：置为 port_detect_start；
+ *    - 已达 port_detect_end（含 65535）：先判断是否 >= port_detect_end 再切换下一槽位并重置为
+ *      port_detect_start，避免 uint16_t 加 1 溢出回绕为 0 导致后续槽位永远无法被探测；
+ *    - 其余情况：端口加 1。
+ * 3. 先完成端口与槽位推进，再拷贝目标 IP（detect_addr4），确保切槽位后的首个端口直接发往新 IP。
+ * 4. 空槽位处理：最多顺延检查 3 个槽位，自动跳过 0.0.0.0 空地址并重置端口；
+ *    仅当 3 个槽位均为空时，更新 last_full_detect_sec 进入全量探测休眠周期，避免空转。
+ * 5. 冷却时机：某个有效槽位探测完 port_detect_end 后，由 detect_loop 记录 last_full_detect_sec，
+ *    间隔 full_detect_interval_sec（默认 3600 秒）后再唤醒，下一轮自动切到下一个有效槽位继续。
+ */
 static void detect_node_set_address(gnb_worker_t *gnb_detect_worker, gnb_node_t *node) {
     detect_worker_ctx_t *detect_worker_ctx = gnb_detect_worker->ctx;
     gnb_core_t *gnb_core = detect_worker_ctx->gnb_core;
     gnb_address_list_t *address_list;
     address_list = (gnb_address_list_t *)&node->detect_address4_block;
-    memcpy(&node->detect_addr4, &address_list->array[node->detect_address4_idx].m_address4, 4);
-    if ( 0 == node->detect_addr4.s_addr ) {
-        if ( 2==node->detect_address4_idx ) {
-            node->detect_address4_idx = 0;
-            node->last_detect_sec = detect_worker_ctx->now_time_sec;
-        } else {
-            node->detect_address4_idx += 1;
-        }
-        node->detect_port4 = gnb_core->conf->port_detect_start;
-        return;
-    }
 
     if ( node->detect_port4 < gnb_core->conf->port_detect_start ) {
+        node->detect_port4 = gnb_core->conf->port_detect_start;
+    } else if ( node->detect_port4 >= gnb_core->conf->port_detect_end ) {
+        /* 必须在递增前判断上限，防止 port_detect_end == 65535 时 uint16_t 溢出回绕 */
+        node->detect_address4_idx = (2 == node->detect_address4_idx) ? 0 : (node->detect_address4_idx + 1);
         node->detect_port4 = gnb_core->conf->port_detect_start;
     } else {
         node->detect_port4 += 1;
     }
-    if ( node->detect_port4 > gnb_core->conf->port_detect_end ) {
-        if ( 2==node->detect_address4_idx ) {
-            node->detect_address4_idx = 0;
-        } else {
-            node->detect_address4_idx += 1;
+
+    int i;
+    for ( i = 0; i < 3; i++ ) {
+        memcpy(&node->detect_addr4, &address_list->array[node->detect_address4_idx].m_address4, 4);
+        if ( 0 != node->detect_addr4.s_addr ) {
+            return;
         }
+        /* 跳过空槽位，顺延尝试下一个候选地址并从起始端口开始 */
+        node->detect_address4_idx = (2 == node->detect_address4_idx) ? 0 : (node->detect_address4_idx + 1);
         node->detect_port4 = gnb_core->conf->port_detect_start;
     }
+    /* 3 个候选槽位均为空地址时，记录 last_full_detect_sec 进入休眠，避免空转 */
+    node->last_full_detect_sec = detect_worker_ctx->now_time_sec;
 }
 
 static void detect_loop(gnb_worker_t *gnb_detect_worker) {

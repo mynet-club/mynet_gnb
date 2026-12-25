@@ -463,6 +463,9 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     detect_addr_frame_t *detect_addr_frame = (detect_addr_frame_t *)&index_worker_in_data->payload_st.data;
     gnb_uuid_t src_uuid64 = gnb_ntohll(detect_addr_frame->data.src_uuid64);
     gnb_uuid_t dst_uuid64 = gnb_ntohll(detect_addr_frame->data.dst_uuid64);
+    if ( dst_uuid64 != gnb_core->local_node->uuid64 ) {
+        return;
+    }
     gnb_sockaddress_t *sockaddress = &index_worker_in_data->node_addr_st;
     gnb_node_t *src_node;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
@@ -555,7 +558,7 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
         send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e');
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "ECHO DETECT -> node[%llu] idx[%u]%s\n",
                  src_uuid64,
-                 src_node->socket4_idx,
+                 address->socket_idx,
                  gnb_address_port_str(address,address_string1,gnb_core->conf->addr_secure)
         );
     }

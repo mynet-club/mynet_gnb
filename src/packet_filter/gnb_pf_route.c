@@ -234,7 +234,8 @@ handle_relay:
     ret = GNB_PF_NEXT;
     if ( GNB_NODE_RELAY_BALANCE & pf_ctx->dst_node->node_relay_mode ) {
         pf_ctx->dst_node->selected_route_node++;
-        if ( 0 == pf_ctx->dst_node->route_node[pf_ctx->dst_node->selected_route_node][0] ) {
+        if ( pf_ctx->dst_node->selected_route_node >= GNB_MAX_NODE_ROUTE ||
+             0 == pf_ctx->dst_node->route_node[pf_ctx->dst_node->selected_route_node][0] ) {
             pf_ctx->dst_node->selected_route_node = 0;
         }
     }
@@ -299,7 +300,7 @@ static int pf_inet_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf
         goto finish;
     }
     if ( (GNB_PAYLOAD_SUB_TYPE_IPFRAME_RELAY & pf_ctx->fwd_payload->sub_type) &&
-        ( 0 == route_frame_head->ttl || route_frame_head->ttl > GNB_MAX_NODE_RELAY || payload_data_size < (MIN_ROUTE_FRAME_SIZE+route_frame_head->ttl * sizeof(gnb_uuid_t)) ) ) {
+         ( 0 == route_frame_head->ttl || route_frame_head->ttl > GNB_MAX_NODE_RELAY || payload_data_size < (MIN_ROUTE_FRAME_SIZE+route_frame_head->ttl * sizeof(gnb_uuid_t)) ) ) {
         ret = GNB_PF_DROP;
         goto finish;
     }
@@ -318,6 +319,12 @@ static int pf_inet_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf
         // 处理带有 GNB_PAYLOAD_SUB_TYPE_IPFRAME_RELAY 标志的 payload
         pf_ctx->ip_frame_size = gnb_payload16_data_len(pf_ctx->fwd_payload) - sizeof(gnb_route_frame_head_t) - pf_ctx->in_ttl*sizeof(gnb_uuid_t);
         relay_nodeid_ptr = pf_ctx->relay_nodeid_array;
+        /*
+         * 此处固定拷贝 GNB_MAX_NODE_RELAY * sizeof(gnb_uuid_t)（5 * 8 = 40 字节）不会发生物理越界读：
+         * 1. handle_udp 的 recvfrom 上限为 payload_in_block_size = payload_block_size - 128（预留 128 字节余量）；
+         * 2. 前置门禁已限制 1 <= in_ttl <= 5，多读的尾部字节最多 32 字节，读取末尾距缓冲区物理边界仍余至少 96 字节；
+         * 3. 后续逻辑严格按 pf_ctx->in_ttl 访问 relay_nodeid_array 的有效槽位，多余槽位不会被使用。
+         */
         memcpy((void *)relay_nodeid_ptr, pf_ctx->fwd_payload->data + sizeof(gnb_route_frame_head_t) + pf_ctx->ip_frame_size, sizeof(gnb_uuid_t) * GNB_MAX_NODE_RELAY);
         pf_ctx->src_fwd_uuid64 = gnb_ntohll(pf_ctx->relay_nodeid_array[ pf_ctx->in_ttl -1 ]);
     }

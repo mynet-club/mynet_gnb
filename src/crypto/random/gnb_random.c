@@ -17,6 +17,12 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include "gnb_platform.h"
+#ifdef __UNIX_LIKE_OS__
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 //unistd.h 定义了 _POSIX_THREAD_SAFE_FUNCTIONS 使得 localtime_r 有效
@@ -27,26 +33,68 @@
 #include "gnb_random.h"
 #include "gnb_binary.h"
 
-static uint64_t comput_random_seed() {
-    int ret;
+static unsigned char *gnb_random_data_fallback(unsigned char *buffer, size_t buffer_size) {
     struct timeval cur_time;
-    ret = gettimeofday(&cur_time,NULL);
-    if (0!=ret) {
-        return 0;
+    unsigned int seed = 0;
+    if ( 0 == gettimeofday(&cur_time, NULL) ) {
+        seed = (unsigned int)(cur_time.tv_sec ^ cur_time.tv_usec);
     }
-    return cur_time.tv_usec;
+#ifdef __UNIX_LIKE_OS__
+    seed ^= (unsigned int)getpid();
+#endif
+#ifdef _WIN32
+    seed ^= (unsigned int)GetCurrentProcessId();
+#endif
+    srand(seed);
+    size_t i;
+    for ( i = 0; i < buffer_size; i++ ) {
+        buffer[i] = (unsigned char)(rand() % 256);
+    }
+    return buffer;
 }
 
 unsigned char *gnb_random_data(unsigned char *buffer, size_t buffer_size) {
-    uint64_t seed_u64;
-    seed_u64 = comput_random_seed();
-    int seed = (int)seed_u64;
-    srand(seed);
-    int r;
-    int i;
-    for (i = 0; i < buffer_size; i++) {
-        r = rand();
-        buffer[i] = r % 256;
+    if ( NULL == buffer || 0 == buffer_size ) {
+        return NULL;
     }
-    return buffer;
+#ifdef __UNIX_LIKE_OS__
+    int fd = open("/dev/urandom", O_RDONLY);
+    if ( fd >= 0 ) {
+        size_t total = 0;
+        while ( total < buffer_size ) {
+            ssize_t n = read(fd, buffer + total, buffer_size - total);
+            if ( n < 0 ) {
+                if ( EINTR == errno ) {
+                    continue;
+                }
+                break;
+            }
+            if ( 0 == n ) {
+                break;
+            }
+            total += (size_t)n;
+        }
+        close(fd);
+        if ( total == buffer_size ) {
+            return buffer;
+        }
+    }
+#endif
+#ifdef _WIN32
+    typedef BOOLEAN (WINAPI *pfn_RtlGenRandom)(PVOID, ULONG);
+    HMODULE hAdvapi = LoadLibraryA("advapi32.dll");
+    if ( NULL != hAdvapi ) {
+        pfn_RtlGenRandom pRtlGenRandom = (pfn_RtlGenRandom)GetProcAddress(hAdvapi, "SystemFunction036");
+        if ( NULL != pRtlGenRandom ) {
+            BOOLEAN ok = pRtlGenRandom((PVOID)buffer, (ULONG)buffer_size);
+            FreeLibrary(hAdvapi);
+            if ( ok ) {
+                return buffer;
+            }
+        } else {
+            FreeLibrary(hAdvapi);
+        }
+    }
+#endif
+    return gnb_random_data_fallback(buffer, buffer_size);
 }

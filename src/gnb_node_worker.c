@@ -62,31 +62,40 @@ typedef struct _node_worker_ctx_t {
 
 void update_node_crypto_key(gnb_core_t *gnb_core, uint64_t now_sec);
 
+/*
+ * 更新目的节点 node 的统一转发候选数组（node->unified_forwarding_node_array）：
+ * 当收到通知表明 uf_node 可以作为中继协助转发到 node 时，将 uf_node 写入或刷新到候选表中。
+ */
 static void update_unified_forwarding_node_array(gnb_core_t *gnb_core, gnb_node_t *node, gnb_node_t *uf_node) {
     int i;
     int find_idx = -1;
     int pop_idx  = 0;
-    uint64_t last_ts_sec = 0l;
+    uint64_t oldest_ts_sec = node->unified_forwarding_node_array[0].last_ts_sec;
     node_worker_ctx_t *node_worker_ctx = gnb_core->node_worker->ctx;
     for ( i=0; i<GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE; i++ ) {
         if ( 0 == node->unified_forwarding_node_array[i].uuid64 ) {
+            // 1. 优先占用空槽
             find_idx = i;
             break;
         }
         if ( uf_node->uuid64 == node->unified_forwarding_node_array[i].uuid64 ) {
+            // 2. 已存在则原位刷新时间戳
             find_idx = i;
             break;
         }
         if ( (node_worker_ctx->now_time_sec - node->unified_forwarding_node_array[i].last_ts_sec) > GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC ) {
+            // 3. 复用已过期的槽位
             find_idx = i;
             break;
         }
-        if ( node->unified_forwarding_node_array[i].last_ts_sec > last_ts_sec ) {
-            last_ts_sec = node->unified_forwarding_node_array[i].last_ts_sec;
+        // 同步记录最旧（last_ts_sec 最小）的槽位，供表满且均未过期时淘汰
+        if ( node->unified_forwarding_node_array[i].last_ts_sec < oldest_ts_sec ) {
+            oldest_ts_sec = node->unified_forwarding_node_array[i].last_ts_sec;
             pop_idx = i;
         }
     }
     if ( -1 == find_idx ) {
+        // 4. 所有槽位均满且均未过期，淘汰最旧的槽位
         find_idx = pop_idx;
     }
     node->unified_forwarding_node_array[find_idx].uuid64 = uf_node->uuid64;
@@ -94,6 +103,9 @@ static void update_unified_forwarding_node_array(gnb_core_t *gnb_core, gnb_node_
 }
 
 static void handle_uf_node_notify_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_worker_in_data){
+    if ( GNB_PAYLOAD16_DATA_SIZE(&node_worker_in_data->payload_st) < sizeof(uf_node_notify_frame_t) ) {
+        return;
+    }
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
     node_worker_ctx_t *node_worker_ctx = gnb_core->node_worker->ctx;
     uf_node_notify_frame_t *uf_node_notify_frame = (uf_node_notify_frame_t *)&node_worker_in_data->payload_st.data;
@@ -218,9 +230,14 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     gnb_sockaddress_t *node_addr = &node_worker_in_data->node_addr_st;
     uint8_t addr_update = 0;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
-    if (src_uuid64 == gnb_core->local_node->uuid64) {
+    if ( src_uuid64 == gnb_core->local_node->uuid64 ) {
         //目标节点和当前节点在同一个子网里，当前节点发 ping frame 经过路由的nat又转回给了当前节点
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame local_node[%llu] src[%llu]=>dst[%llu]\n", gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
+        return;
+    }
+    if ( dst_uuid64 != gnb_core->local_node->uuid64 ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame invalid dst local_node[%llu] src[%llu]=>dst[%llu]\n",
+                 gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
         return;
     }
     gnb_node_t *src_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, src_uuid64);
@@ -514,6 +531,19 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
         //如果本地节点带有 GNB_NODE_TYPE_SLIENCE 属性 将只请求带有 GNB_NODE_TYPE_FWD 属性的节点的地址
         if ( (gnb_core->local_node->type & GNB_NODE_TYPE_SLIENCE) && !(node->type & GNB_NODE_TYPE_FWD) ) {
             continue;
+        }
+        if ( GNB_UNIFIED_FORWARDING_SUPER == gnb_core->conf->unified_forwarding
+             || GNB_UNIFIED_FORWARDING_HYPER == gnb_core->conf->unified_forwarding ) {
+            /* 每周期（10s）清零最大序号槽位，避免对端时钟曾跳至未来并重启后去重窗口永久锁死；
+             * 与 pf 线程无锁并发读写单个 uint64_t 槽位为已知性能取舍，最坏仅偶发单包重复。 */
+            int j;
+            int max_seq_idx = 0;
+            for ( j = 1; j < UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE; j++ ) {
+                if ( node->unified_forwarding_recv_seq_array[j] > node->unified_forwarding_recv_seq_array[max_seq_idx] ) {
+                    max_seq_idx = j;
+                }
+            }
+            node->unified_forwarding_recv_seq_array[max_seq_idx] = 0;
         }
         if( INADDR_ANY==node->udp_sockaddr4.sin_addr.s_addr &&
             0 == memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) &&

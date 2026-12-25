@@ -51,6 +51,33 @@
 #include "gnb_log.h"
 #include "gnb_version.h"
 
+#define GNB_CIDR_MAX_PREFIX_LEN 32
+
+/* 单个 CIDR 前缀子网路由表:
+   prefix_len 取值 1~32 (0.0.0.0 不建表);
+   node_ring_map 以子网网络地址(uint32, 网络字节序)作为 key, value 为 gnb_node_ring_t *,
+   用于支持同一子网挂载多个出口网关节点实现主备容错或负载均衡 */
+typedef struct _gnb_cidr_route_table_t {
+    uint8_t prefix_len;
+    uint32_t netmask;
+    gnb_hash32_map_t *node_ring_map;
+} gnb_cidr_route_table_t;
+
+/* CIDR 子网路由表数组 (Zero-Length Array):
+   - 构建阶段: 作为栈上 0..32 临时大表 (gnb_temp_cidr_table_stack_t) 按 prefix_len 直接索引;
+   - 运行阶段: 按非空前缀数精确分配到 gnb_core->cidr_route_table_list, 按 prefix_len 32->1 降序排列, 查表时跳过空表 */
+typedef struct _gnb_cidr_route_table_list_t {
+    uint32_t size;
+    uint32_t num;
+    gnb_cidr_route_table_t array[0];
+} gnb_cidr_route_table_list_t;
+
+/* 路由加载阶段在栈上使用的 0..32 临时大 CIDR 表容器 (536 字节, 函数退出自动出栈释放) */
+typedef union _gnb_temp_cidr_table_stack_t {
+    gnb_cidr_route_table_list_t list;
+    char block[sizeof(gnb_cidr_route_table_list_t) + sizeof(gnb_cidr_route_table_t) * (GNB_CIDR_MAX_PREFIX_LEN + 1)];
+} gnb_temp_cidr_table_stack_t;
+
 typedef struct _gnb_core_t {
     gnb_heap_t *heap;
     gnb_heap_t *heap_lru32;
@@ -60,6 +87,7 @@ typedef struct _gnb_core_t {
     char *ifname;
     char *if_device_string;
     gnb_node_t *local_node;
+    /* 设计说明：当前保留在 gnb_core_t 上以维持既有转发路径稳定，后续再视需要优化。 */
     gnb_node_t *select_fwd_node;
 
     gnb_node_ring_t index_node_ring;
@@ -74,12 +102,11 @@ typedef struct _gnb_core_t {
     unsigned char *ed25519_public_key;
 
 	gnb_uint64_t node_nums;
-    gnb_hash32_map_t *uuid_node_map;   //以节点的uuid64作为key的 node 表
-    gnb_hash32_map_t *ipv4_node_map;
+    gnb_hash32_map_t *uuid_node_map;   // 以节点的 uuid64 作为 key 的 node 表 (value: gnb_node_t *)
+    gnb_hash32_map_t *ipv4_node_map;   // 以节点的虚拟 IPv4 主机地址作为 key 的 node 表 (value: gnb_node_t *)
 
-    gnb_hash32_map_t *subneta_node_ring_map;
-    gnb_hash32_map_t *subnetb_node_ring_map;
-    gnb_hash32_map_t *subnetc_node_ring_map;
+    /* 非空 CIDR 子网路由表数组 (按 prefix_len 32->1 降序排列, 仅存放有数据的前缀表, 0.0.0.0 不建表) */
+    gnb_cidr_route_table_list_t *cidr_route_table_list;
 
     //不同主模块可以按照模块内部的方式使用这些表,由使用的相关联的模块来初始化这两组表
     //这组张表是整型为key

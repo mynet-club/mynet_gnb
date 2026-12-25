@@ -45,8 +45,11 @@ uint16_t gnb_payload16_set_data_len(gnb_payload16_t *gnb_payload16, uint16_t new
 }
 
 uint16_t gnb_payload16_data_len(gnb_payload16_t *gnb_payload16) {
-    uint16_t size = ntohs(gnb_payload16->size) - GNB_PAYLOAD16_HEAD_SIZE;
-    return size;
+    uint16_t size = ntohs(gnb_payload16->size);
+    if ( size < GNB_PAYLOAD16_HEAD_SIZE ) {
+        return 0;
+    }
+    return size - GNB_PAYLOAD16_HEAD_SIZE;
 }
 
 gnb_payload16_ctx_t* gnb_payload16_ctx_init(gnb_payload16_ctx_t *gnb_payload16_ctx, gnb_payload16_t *gnb_payload16, uint16_t max_payload_size) {
@@ -65,9 +68,9 @@ int gnb_payload16_handle(void *data, size_t data_size, gnb_payload16_ctx_t *gnb_
     int frame_status;
     uint16_t frame_size;
     //这里检查到来的数据是否刚好是一个完整的frame，这样对于短小的frame，可以提升处理速度
-    if ( 0 == gnb_payload16_ctx->r_len && data_size > GNB_PAYLOAD16_HEAD_SIZE ) {
+    if ( 0 == gnb_payload16_ctx->r_len && data_size >= GNB_PAYLOAD16_HEAD_SIZE ) {
         frame_size = ntohs(*(uint16_t *)data);
-        if ( 0==frame_size ) {
+        if ( frame_size < GNB_PAYLOAD16_HEAD_SIZE ) {
             return -1;
         }
         if ( (int)frame_size > GNB_MAX_PAYLOAD_SIZE ) {
@@ -96,7 +99,8 @@ int gnb_payload16_handle(void *data, size_t data_size, gnb_payload16_ctx_t *gnb_
         case GNB_FRAME_STATUS_PART:
             //对于长的frame，这个case出现的概率比较大，所以放前面
             frame_size = ntohs(*(uint16_t *)gnb_payload16_ctx->buffer);
-            if ( frame_size > gnb_payload16_ctx->max_payload_size ) {
+            if ( frame_size < GNB_PAYLOAD16_HEAD_SIZE || frame_size > gnb_payload16_ctx->max_payload_size ) {
+                gnb_payload16_ctx->r_len = 0;
                 return -4;
             }
             if ( remain_data_len >= (frame_size - gnb_payload16_ctx->r_len) ) {
@@ -153,14 +157,17 @@ int gnb_payload16_handle(void *data, size_t data_size, gnb_payload16_ctx_t *gnb_
                 //已经取到2byte 的frame首部
                 frame_size = ntohs(*(uint16_t *)gnb_payload16_ctx->buffer);
                 //检查frame首部(frame长度)是否合法
-                if ( 0 == frame_size ) {
+                if ( frame_size < GNB_PAYLOAD16_HEAD_SIZE ) {
+                    gnb_payload16_ctx->r_len = 0;
                     return -1;
                 }
                 if ( (int)frame_size > GNB_MAX_PAYLOAD_SIZE ) {
+                    gnb_payload16_ctx->r_len = 0;
                     return -2;
                 }
                 //根据 frame_size 创建 payload 结构体
                 if ( frame_size > gnb_payload16_ctx->max_payload_size ) {
+                    gnb_payload16_ctx->r_len = 0;
                     return -3;
                 }
                 memcpy( (void *)gnb_payload16_ctx->gnb_payload16, gnb_payload16_ctx->buffer, 2);

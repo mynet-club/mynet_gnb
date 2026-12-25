@@ -88,10 +88,14 @@ void gnb_munmap(gnb_mmap_block_t *mmap_block) {
 #ifdef _WIN32
 #include "gnb_binary.h"
 int gnb_mmap(gnb_mmap_block_t *mmap_block, const char *filename, size_t block_size, int mmap_type) {
-    char mapping_buffer[PATH_MAX];
+    char mapping_buffer[PATH_MAX * 2 + 1];
     char *mapping_name;
     void *block;
-    mapping_name = gnb_bin2hex_string((void *)filename, strlen(filename), mapping_buffer);
+    size_t filename_len = strlen(filename);
+    if ( filename_len >= PATH_MAX ) {
+        return -1;
+    }
+    mapping_name = gnb_bin2hex_string((void *)filename, filename_len, mapping_buffer);
     if ( NULL==mapping_name ) {
         return -1;
     }
@@ -102,19 +106,19 @@ int gnb_mmap(gnb_mmap_block_t *mmap_block, const char *filename, size_t block_si
     int prot;
     if ( (mmap_type & GNB_MMAP_TYPE_CREATE) && (mmap_type & GNB_MMAP_TYPE_READWRITE) ) {
         oflag1 = GENERIC_READ | GENERIC_WRITE;
-        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         oflag3 = OPEN_ALWAYS;
         oflag4 = PAGE_READWRITE;
         prot   = FILE_MAP_WRITE  | FILE_MAP_READ;
     } else if ( mmap_type & GNB_MMAP_TYPE_READWRITE ) {
         oflag1 = GENERIC_READ | GENERIC_WRITE;
-        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         oflag3 = OPEN_EXISTING;
         oflag4 = PAGE_READWRITE;
         prot   = FILE_MAP_WRITE  | FILE_MAP_READ;
     } else {
         oflag1 = GENERIC_READ    | GENERIC_WRITE;
-        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        oflag2 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         oflag3 = OPEN_EXISTING;
         oflag4 = PAGE_READWRITE;
         prot   = FILE_MAP_READ;

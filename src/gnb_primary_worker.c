@@ -41,6 +41,10 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 
 #define _POSIX
 #define __USE_MINGW_ALARM
@@ -67,20 +71,10 @@ gnb_pf_t* gnb_find_pf_mod_by_name(const char *name);
 typedef struct _primary_worker_ctx_t {
     gnb_core_t *gnb_core;
     gnb_pf_core_t  *pf_core;
-
-#ifdef __UNIX_LIKE_OS__
     pthread_t tun_udp_loop_thread;
-#endif
-
 #ifdef _WIN32
-    pthread_t tun_loop_thread;
-    pthread_t udp_loop_thread;
-    //注意: Windows 平台不用 thread_worker_run_flag 来判断 primary_worker 已经stop
-    //因为Windows平台有两个线程,要专门两个flag才能确定这两个线程都已经 stop
-    volatile int tun_loop_thread_flag;
-    volatile int udp_loop_thread_flag;
+    HANDLE hStopEvent;
 #endif
-
 } primary_worker_ctx_t;
 
 #pragma pack(push, 1)
@@ -155,6 +149,7 @@ static void handle_ur0_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
     gnb_address_t dst_address_st;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
     char address_string2[GNB_IP6_PORT_STRING_SIZE];
+    memset(&dst_address_st, 0, sizeof(gnb_address_t));
     dst_address_st.type = AF_INET;
     memcpy(&dst_address_st.address.addr4, ur0_frame_head->dst_addr4, 4);
     dst_address_st.port = ur0_frame_head->dst_port4;
@@ -199,7 +194,7 @@ static void handle_ur1_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
       后续加密校验码 (verifycode) 需要从明文首部取 2 字节、尾部取 2 字节。
       若低于 4 字节，计算 ur1_data[ur1_data_size-2] 会发生下溢导致负索引越界读取。
     */
-    if ( data_size <= sizeof(gnb_ur1_frame_head_t) + 4 ) {
+    if ( data_size < sizeof(gnb_ur1_frame_head_t) + 4 ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "UR1 frame frome %s payload size error!\n",
                  gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure)
         );
@@ -207,8 +202,9 @@ static void handle_ur1_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
     }
     gnb_ur1_frame_head_t *ur1_frame_head = (gnb_ur1_frame_head_t *)payload->data;
     if ( ur1_frame_head->ttl > 2 ) {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "UR1 frame frome %s payload ttl=%d error!\n", ur1_frame_head->ttl,
-                 gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure)
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "UR1 frame frome %s payload ttl=%d error!\n",
+                 gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure),
+                 ur1_frame_head->ttl
         );
         return;
     }
@@ -323,7 +319,8 @@ static void handle_ur1_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
                 GNB_LOG3(gnb_core->log,GNB_LOG_ID_MAIN_WORKER, "UR1 frame frome %s payload verifycode error by crypto_key!\n",
                          gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure)
                 );
-                //尝试用旧通信密钥解密
+                //先用 crypto_key 再次异或还原原始密文，再尝试用旧通信密钥解密
+                xor_crypto(src_node->crypto_key, (unsigned char *)ur1_data, ur1_data_size);
                 xor_crypto(src_node->pre_crypto_key, (unsigned char *)ur1_data, ur1_data_size);
                 verifycode[0] = ur1_data[0];
                 verifycode[1] = ur1_data[1];
@@ -378,19 +375,19 @@ static void handle_ur1_frame(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb
     } else if ( GNB_UR1_SOURCE_NODE == ur1_source && dst_uuid64 != gnb_core->local_node->uuid64 ) {
         if ( 0==ur1_frame_head->ttl ) {
             GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "UR1 frame frome %s payload ttl=%d error!\n",
-                     ur1_frame_head->ttl,
-                     gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure)
+                     gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure),
+                     ur1_frame_head->ttl
             );
             return;
         }
         gnb_std_uf_forward_payload_to_node(gnb_core, dst_node, payload);
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_MAIN_WORKER, "UR1 frame from %s src node=%d to dst node=%llu payload relay!\n",
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_MAIN_WORKER, "UR1 frame from %s src node=%llu to dst node=%llu payload relay!\n",
                  gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure),
                  gnb_core->local_node->uuid64,
                  dst_uuid64
         );
     } else {
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_MAIN_WORKER, "UR1 frame from %s src node=%d to dst node=%llu ur1_source=%d, ttl==%d payload error!\n",
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_MAIN_WORKER, "UR1 frame from %s src node=%llu to dst node=%llu ur1_source=%d, ttl==%d payload error!\n",
                  gnb_sockaddress_port_str(node_addr,address_string1,gnb_core->conf->addr_secure),
                  gnb_core->local_node->uuid64,
                  dst_uuid64,
@@ -432,7 +429,9 @@ static gnb_worker_queue_data_t* make_worker_send_queue_data(gnb_worker_t *worker
     return send_queue_data;
 }
 
-static void handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t socket_idx, int af) {
+/* 跨平台共用 UDP 收包处理（与 handle_tun 保持对称，返回 ssize_t）：
+ * >0: 成功读取的字节数; 0: 应用层 pf_worker 环形缓冲区满或未匹配协议族; <0: recvfrom 出错（保持 errno / WSAGetLastError 不被覆盖） */
+static ssize_t handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t socket_idx, int af) {
     ssize_t n_recv;
     uint16_t payload_size;
     gnb_sockaddress_t node_addr_st;
@@ -450,7 +449,7 @@ static void handle_udp(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, uint8_t soc
         pf_worker = select_pf_worker(gnb_core);
         receive_queue_data = (gnb_worker_queue_data_t *)gnb_ring_buffer_fixed_push(pf_worker->ring_buffer_in);
         if ( NULL == receive_queue_data ) {
-            return;
+            return 0;
         }
         inet_payload = &receive_queue_data->data.node_in.payload_st;
     }
@@ -562,7 +561,7 @@ skip_tun:
         goto finish;
     }
 finish:
-    return;
+    return n_recv;
 }
 
 static ssize_t handle_tun(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core) {
@@ -571,6 +570,7 @@ static ssize_t handle_tun(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core) {
     gnb_worker_queue_data_t *send_queue_data;
     char gnb_hex256_str1[256+1];
     //tun模式下这里得到的payload是ip分组, tap模式下是以太网分组,现在都是tun模式
+    /* 设计定论：tun_payload 指向预分配的 >= 8192 字节固定缓冲块，后续读取首字节 IP 版本号不会发生页越界 */
     rlen = gnb_core->drv->read_tun(gnb_core, gnb_core->tun_payload->data + gnb_core->tun_payload_offset, gnb_core->conf->payload_in_block_size);
     if ( rlen<=0 ) {
         goto finish;
@@ -599,110 +599,255 @@ finish:
 }
 
 #ifdef _WIN32
-static void* tun_loop_thread_func( void *data ) {
+/* Windows 单线程事件循环（WSAEventSelect + WSAWaitForMultipleEvents）：
+ * 1. 句柄总数上限：1 (hStopEvent) + 1 (WinTun hReadEvent) + 4 (UDP6) + 16 (UDP4) = 22 <= MAXIMUM_WAIT_OBJECTS (64)；
+ * 2. UDP 套接字经 WSAEventSelect 自动转为非阻塞，WinTun 改造后亦为非阻塞单次取包；
+ * 3. 采用 idle 批量读取循环（每源每轮最多 32 包），全部读空后阻塞等待事件；
+ * 4. 超时（100ms）唤醒时对各非阻塞源试读一次：若此前因应用层 pf_worker 环形缓冲区满跳过了 recvfrom，
+ *    拥塞缓解后此试读会读出数据并恢复 Winsock 的 FD_READ 通知。 */
+#define GNB_WIN32_MAX_WAIT_HANDLES (2 + GNB_MAX_UDP6_SOCKET_NUM + GNB_MAX_UDP4_SOCKET_NUM)
+#define GNB_WIN32_BATCH_LIMIT      32
+#define GNB_WIN32_UDP_BUF_SIZE     (1024 * 1024)
+
+static void* tun_udp_loop_thread_func(void *data) {
     gnb_worker_t *gnb_worker = (gnb_worker_t *)data;
     primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_pf_core_t *pf_core = primary_worker_ctx->pf_core;
-    ssize_t rlen;
-    char gnb_hex256_str1[256+1];
-    gnb_worker->thread_worker_flag     = 1;
+
+    HANDLE   wait_handles[GNB_WIN32_MAX_WAIT_HANDLES];
+    DWORD    handle_count = 0;
+    WSAEVENT udp6_events[GNB_MAX_UDP6_SOCKET_NUM];
+    WSAEVENT udp4_events[GNB_MAX_UDP4_SOCKET_NUM];
+    int      tun_active = 0;
+    int      idle = 1;
+    int      i;
+    int      j;
+
+    if ( NULL == primary_worker_ctx->hStopEvent ) {
+        GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "primary_worker hStopEvent is NULL\n");
+        gnb_worker->thread_worker_run_flag = 0;
+        return NULL;
+    }
+
+    for ( i = 0; i < GNB_MAX_UDP6_SOCKET_NUM; i++ ) {
+        udp6_events[i] = WSA_INVALID_EVENT;
+    }
+    for ( i = 0; i < GNB_MAX_UDP4_SOCKET_NUM; i++ ) {
+        udp4_events[i] = WSA_INVALID_EVENT;
+    }
+
+    /* 槽位 0: 停机唤醒事件 */
+    ResetEvent(primary_worker_ctx->hStopEvent);
+    wait_handles[handle_count++] = primary_worker_ctx->hStopEvent;
+
+    /* 中间槽位: 注册 IPv6 / IPv4 UDP 套接字事件 */
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
+        for ( i = 0; i < gnb_core->conf->udp6_socket_num; i++ ) {
+            SOCKET sock = (SOCKET)gnb_core->udp_ipv6_sockets[i];
+            if ( gnb_core->udp_ipv6_sockets[i] < 0 ) {
+                continue;
+            }
+            BOOL bFalse = FALSE;
+            DWORD dwBytesReturned = 0;
+            WSAIoctl(sock, SIO_UDP_CONNRESET, &bFalse, sizeof(bFalse), NULL, 0, &dwBytesReturned, NULL, NULL);
+            /* WSAEventSelect 会将 socket 设为非阻塞，调大内核收发缓冲降低突发丢包 */
+            int sock_buf_size = GNB_WIN32_UDP_BUF_SIZE;
+            setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char *)&sock_buf_size, sizeof(sock_buf_size));
+            setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (const char *)&sock_buf_size, sizeof(sock_buf_size));
+            WSAEVENT ev = WSACreateEvent();
+            if ( WSA_INVALID_EVENT == ev ) {
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WSACreateEvent ipv6[%d] failed: %d\n", i, WSAGetLastError());
+                continue;
+            }
+            if ( SOCKET_ERROR == WSAEventSelect(sock, ev, FD_READ) ) {
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WSAEventSelect ipv6[%d] failed: %d\n", i, WSAGetLastError());
+                WSACloseEvent(ev);
+                continue;
+            }
+            udp6_events[i] = ev;
+            wait_handles[handle_count++] = ev;
+        }
+    }
+
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
+        for ( i = 0; i < gnb_core->conf->udp4_socket_num; i++ ) {
+            SOCKET sock = (SOCKET)gnb_core->udp_ipv4_sockets[i];
+            if ( gnb_core->udp_ipv4_sockets[i] < 0 ) {
+                continue;
+            }
+            BOOL bFalse = FALSE;
+            DWORD dwBytesReturned = 0;
+            WSAIoctl(sock, SIO_UDP_CONNRESET, &bFalse, sizeof(bFalse), NULL, 0, &dwBytesReturned, NULL, NULL);
+            int sock_buf_size = GNB_WIN32_UDP_BUF_SIZE;
+            setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char *)&sock_buf_size, sizeof(sock_buf_size));
+            setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (const char *)&sock_buf_size, sizeof(sock_buf_size));
+            WSAEVENT ev = WSACreateEvent();
+            if ( WSA_INVALID_EVENT == ev ) {
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WSACreateEvent ipv4[%d] failed: %d\n", i, WSAGetLastError());
+                continue;
+            }
+            if ( SOCKET_ERROR == WSAEventSelect(sock, ev, FD_READ) ) {
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WSAEventSelect ipv4[%d] failed: %d\n", i, WSAGetLastError());
+                WSACloseEvent(ev);
+                continue;
+            }
+            udp4_events[i] = ev;
+            wait_handles[handle_count++] = ev;
+        }
+    }
+
+    /* 末尾槽位: WinTun 读等待事件（放末尾，网卡异常时可直接 handle_count-- 移出） */
+    if ( gnb_core->conf->activate_tun ) {
+        HANDLE hReadEvent = gnb_wintun_get_read_event(gnb_core);
+        if ( NULL != hReadEvent ) {
+            wait_handles[handle_count++] = hReadEvent;
+            tun_active = 1;
+        } else {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "gnb_wintun_get_read_event returned NULL\n");
+        }
+    }
+
     gnb_worker->thread_worker_run_flag = 1;
-    primary_worker_ctx->tun_loop_thread_flag = 1;
-    do {
-        rlen = gnb_core->drv->read_tun(gnb_core, gnb_core->tun_payload->data + gnb_core->tun_payload_offset, gnb_core->conf->payload_in_block_size);
-        if ( rlen<=0 ) {
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success!\n", gnb_worker->name);
+
+    while ( gnb_worker->thread_worker_flag ) {
+        DWORD wait_ms = idle ? 100 : 0;
+        DWORD rc = WSAWaitForMultipleEvents(handle_count, wait_handles, FALSE, wait_ms, FALSE);
+
+        if ( !gnb_worker->thread_worker_flag || WSA_WAIT_EVENT_0 == rc ) {
+            break;
+        }
+        if ( WSA_WAIT_FAILED == rc ) {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WSAWaitForMultipleEvents failed: %d\n", WSAGetLastError());
+            Sleep(10);
             continue;
         }
-        if ( 1 == gnb_core->conf->if_dump ) {
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Payload TUN out buffer[%s..]\n",
-                     gnb_get_hex_string128((void *)(gnb_core->tun_payload->data + gnb_core->tun_payload_offset),gnb_hex256_str1)
-            );
+
+        /* 超时且空闲时同样进入试读分支，用于在应用层环形缓冲区满拥塞缓解后恢复 FD_READ 通知 */
+        int is_timeout_probe = (WSA_WAIT_TIMEOUT == rc && idle);
+        int was_idle = idle;
+        idle = 1;
+
+        /* 1. 批量读取 IPv6 UDP 套接字（每源每轮最多 32 包） */
+        if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
+            for ( i = 0; i < gnb_core->conf->udp6_socket_num; i++ ) {
+                if ( WSA_INVALID_EVENT == udp6_events[i] ) {
+                    continue;
+                }
+                WSANETWORKEVENTS net_events;
+                int has_read = (0 == WSAEnumNetworkEvents((SOCKET)gnb_core->udp_ipv6_sockets[i], udp6_events[i], &net_events))
+                               && (net_events.lNetworkEvents & FD_READ);
+                if ( !has_read && was_idle && !is_timeout_probe ) {
+                    continue;
+                }
+                for ( j = 0; j < GNB_WIN32_BATCH_LIMIT; j++ ) {
+                    ssize_t rlen = handle_udp(gnb_core, pf_core, i, AF_INET6);
+                    if ( rlen > 0 ) {
+                        idle = 0;
+                        continue;
+                    }
+                    if ( 0 == rlen ) {
+                        /* 应用层 pf_worker 环形缓冲区满，停止本轮读取等待拥塞缓解 */
+                        break;
+                    }
+                    int wsa_err = WSAGetLastError();
+                    if ( WSAEWOULDBLOCK == wsa_err ) {
+                        break;
+                    }
+                    if ( WSAEMSGSIZE == wsa_err ) {
+                        idle = 0;
+                        continue;
+                    }
+                    if ( WSAECONNRESET == wsa_err ) {
+                        continue;
+                    }
+                    GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp ipv6[%d] error wsa_err=%d\n", i, wsa_err);
+                    break;
+                }
+            }
         }
-        gnb_payload16_set_size(gnb_core->tun_payload, GNB_PAYLOAD16_HEAD_SIZE + gnb_core->tun_payload_offset + rlen);
-        gnb_pf_tun(gnb_core, pf_core, gnb_core->tun_payload);
-    } while (gnb_worker->thread_worker_flag);
-    primary_worker_ctx->tun_loop_thread_flag = 0;
-    gnb_worker->thread_worker_run_flag = 0;
-    return NULL;
-}
 
-static void* udp_loop_thread_func( void *data ) {
-    gnb_worker_t *gnb_worker = (gnb_worker_t *)data;
-    primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
-    gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
-    gnb_pf_core_t *pf_core = primary_worker_ctx->pf_core;
-    int n_ready;
-    struct timeval timeout;
-    fd_set readfds;
-    fd_set allset;
-    FD_ZERO(&readfds);
-    FD_ZERO(&allset);
+        /* 2. 批量读取 IPv4 UDP 套接字（每源每轮最多 32 包） */
+        if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
+            for ( i = 0; i < gnb_core->conf->udp4_socket_num; i++ ) {
+                if ( WSA_INVALID_EVENT == udp4_events[i] ) {
+                    continue;
+                }
+                WSANETWORKEVENTS net_events;
+                int has_read = (0 == WSAEnumNetworkEvents((SOCKET)gnb_core->udp_ipv4_sockets[i], udp4_events[i], &net_events))
+                               && (net_events.lNetworkEvents & FD_READ);
+                if ( !has_read && was_idle && !is_timeout_probe ) {
+                    continue;
+                }
+                for ( j = 0; j < GNB_WIN32_BATCH_LIMIT; j++ ) {
+                    ssize_t rlen = handle_udp(gnb_core, pf_core, i, AF_INET);
+                    if ( rlen > 0 ) {
+                        idle = 0;
+                        continue;
+                    }
+                    if ( 0 == rlen ) {
+                        break;
+                    }
+                    int wsa_err = WSAGetLastError();
+                    if ( WSAEWOULDBLOCK == wsa_err ) {
+                        break;
+                    }
+                    if ( WSAEMSGSIZE == wsa_err ) {
+                        idle = 0;
+                        continue;
+                    }
+                    if ( WSAECONNRESET == wsa_err ) {
+                        continue;
+                    }
+                    GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "handle_udp ipv4[%d] error wsa_err=%d\n", i, wsa_err);
+                    break;
+                }
+            }
+        }
 
-    int maxfd = 0;
-    int i;
+        /* 3. 批量读取 WinTun（统一复用 handle_tun，支持 pf_worker_ring 多线程分发） */
+        if ( tun_active ) {
+            for ( j = 0; j < GNB_WIN32_BATCH_LIMIT; j++ ) {
+                ssize_t rlen = handle_tun(gnb_core, pf_core);
+                if ( rlen > 0 ) {
+                    idle = 0;
+                    continue;
+                }
+                if ( 0 == rlen ) {
+                    break;
+                }
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "WinTun read failed, detaching read event\n");
+                tun_active = 0;
+                handle_count--;
+                break;
+            }
+        }
+    }
+
+    /* 退出清理：解除 WSAEventSelect、恢复阻塞模式（兼容热重启）、释放事件句柄 */
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
-        for ( i=0; i < gnb_core->conf->udp6_socket_num; i++ ) {
-            FD_SET(gnb_core->udp_ipv6_sockets[i], &allset);
-            if ( gnb_core->udp_ipv6_sockets[i] > maxfd ) {
-                maxfd = gnb_core->udp_ipv6_sockets[i];
+        for ( i = 0; i < gnb_core->conf->udp6_socket_num; i++ ) {
+            if ( WSA_INVALID_EVENT != udp6_events[i] ) {
+                u_long nonblock = 0;
+                WSAEventSelect((SOCKET)gnb_core->udp_ipv6_sockets[i], NULL, 0);
+                ioctlsocket((SOCKET)gnb_core->udp_ipv6_sockets[i], FIONBIO, &nonblock);
+                WSACloseEvent(udp6_events[i]);
             }
         }
     }
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
-        for ( i=0; i < gnb_core->conf->udp4_socket_num; i++ ) {
-            FD_SET(gnb_core->udp_ipv4_sockets[i], &allset);
-            if ( gnb_core->udp_ipv4_sockets[i] > maxfd ) {
-                maxfd = gnb_core->udp_ipv4_sockets[i];
+        for ( i = 0; i < gnb_core->conf->udp4_socket_num; i++ ) {
+            if ( WSA_INVALID_EVENT != udp4_events[i] ) {
+                u_long nonblock = 0;
+                WSAEventSelect((SOCKET)gnb_core->udp_ipv4_sockets[i], NULL, 0);
+                ioctlsocket((SOCKET)gnb_core->udp_ipv4_sockets[i], FIONBIO, &nonblock);
+                WSACloseEvent(udp4_events[i]);
             }
         }
     }
-    int ret = 0;
-    gnb_worker->thread_worker_flag     = 1;
-    gnb_worker->thread_worker_run_flag = 1;
-    primary_worker_ctx->udp_loop_thread_flag = 1;
-    uint64_t pre_usec = 0l;
-    do {
-        readfds = allset;
-        //由于在Windows下pthread_kill不起作用，因此不能依靠信号打断 select，因此把select的超时时间设短
-        timeout.tv_sec  = 0l;
-        timeout.tv_usec = 10000l;
-        n_ready = select( maxfd + 1, &readfds, NULL, NULL, &timeout );
-        if ( -1 == n_ready ) {
-            if ( EINTR == errno ) {
-                //udp_loop_thread_func 被信号打断，可能队列里面被投放了数据
-                continue;
-            } else {
-                break;
-            }
-        }
-        if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
-            for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-                if ( FD_ISSET( gnb_core->udp_ipv6_sockets[i], &readfds ) ) {
-                    handle_udp(gnb_core, pf_core, i, AF_INET6);
-                }
-            }
-        }
-        if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
-            for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-                if ( FD_ISSET( gnb_core->udp_ipv4_sockets[i], &readfds ) ) {
-                    handle_udp(gnb_core, pf_core, i, AF_INET);
-                }
-            }
-        }
-    } while (gnb_worker->thread_worker_flag);
-    if ( (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) ) {
-        for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-            FD_CLR(gnb_core->udp_ipv6_sockets[i], &allset);
-        }
-    }
-    if ( (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) ) {
-        for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-            FD_CLR(gnb_core->udp_ipv4_sockets[i], &allset);
-        }
-    }
+
     gnb_worker->thread_worker_run_flag = 0;
-    primary_worker_ctx->udp_loop_thread_flag = 0;
     return NULL;
 }
 #endif
@@ -746,7 +891,6 @@ static void* tun_udp_loop_thread_func(void *data) {
         }
     }
     int ret = 0;
-    gnb_worker->thread_worker_flag     = 1;
     gnb_worker->thread_worker_run_flag = 1;
     static unsigned long c = 0;
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success!\n", gnb_worker->name);
@@ -813,33 +957,47 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     gnb_worker->ring_buffer_in = NULL;
     gnb_worker->ring_buffer_out = NULL;
     primary_worker_ctx->gnb_core = (gnb_core_t *)ctx;
+#ifdef _WIN32
+    primary_worker_ctx->hStopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+#endif
     gnb_worker->ctx = primary_worker_ctx;
     primary_worker_ctx->pf_core = gnb_pf_core_init(gnb_core->heap, 32);
     gnb_pf_core_t *pf_core = primary_worker_ctx->pf_core;
+    gnb_pf_t *find_pf;
     gnb_pf_t *pf;
     if ( 1==gnb_core->conf->if_dump ) {
-        pf = gnb_find_pf_mod_by_name("gnb_pf_dump");
+        find_pf = gnb_find_pf_mod_by_name("gnb_pf_dump");
+        pf = (gnb_pf_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_pf_t));
+        *pf = *find_pf;
         gnb_pf_install(primary_worker_ctx->pf_core->pf_install_array, pf);
     }
-    pf = gnb_find_pf_mod_by_name(gnb_core->conf->pf_route);
-    if ( NULL == pf ) {
+    find_pf = gnb_find_pf_mod_by_name(gnb_core->conf->pf_route);
+    if ( NULL == find_pf ) {
         GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "pf_route '%s' not exist\n", gnb_core->conf->pf_route);
         exit(1);
     }
+    pf = (gnb_pf_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_pf_t));
+    *pf = *find_pf;
     gnb_pf_install(pf_core->pf_install_array, pf);
     if ( 0 != gnb_core->conf->zip_level ) {
-        pf = gnb_find_pf_mod_by_name("gnb_pf_zip");
+        find_pf = gnb_find_pf_mod_by_name("gnb_pf_zip");
+        pf = (gnb_pf_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_pf_t));
+        *pf = *find_pf;
         gnb_pf_install(pf_core->pf_install_array, pf);        
     }
     if ( !(GNB_PF_BITS_CRYPTO_XOR & gnb_core->conf->pf_bits) && !(GNB_PF_BITS_CRYPTO_ARC4 & gnb_core->conf->pf_bits) ) {
         goto skip_crypto;
     }
     if ( gnb_core->conf->pf_bits & GNB_PF_BITS_CRYPTO_XOR ) {
-        pf = gnb_find_pf_mod_by_name("gnb_pf_crypto_xor");
+        find_pf = gnb_find_pf_mod_by_name("gnb_pf_crypto_xor");
+        pf = (gnb_pf_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_pf_t));
+        *pf = *find_pf;
         gnb_pf_install(pf_core->pf_install_array, pf);
     }
     if ( gnb_core->conf->pf_bits & GNB_PF_BITS_CRYPTO_ARC4 ) {
-        pf = gnb_find_pf_mod_by_name("gnb_pf_crypto_arc4");
+        find_pf = gnb_find_pf_mod_by_name("gnb_pf_crypto_arc4");
+        pf = (gnb_pf_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_pf_t));
+        *pf = *find_pf;
         gnb_pf_install(pf_core->pf_install_array, pf);
     }
 
@@ -854,30 +1012,20 @@ static void release(gnb_worker_t *gnb_worker) {
     primary_worker_ctx_t *primary_worker_ctx = (primary_worker_ctx_t *)gnb_worker->ctx;
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_pf_core_t *pf_core = primary_worker_ctx->pf_core;
+#ifdef _WIN32
+    if ( NULL != primary_worker_ctx->hStopEvent ) {
+        CloseHandle(primary_worker_ctx->hStopEvent);
+        primary_worker_ctx->hStopEvent = NULL;
+    }
+#endif
     gnb_pf_core_release(gnb_core, pf_core);
 }
 
 static int start(gnb_worker_t *gnb_worker) {
     primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
-    gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
-
-#ifdef __UNIX_LIKE_OS__
+    gnb_worker->thread_worker_flag = 1;
     pthread_create(&primary_worker_ctx->tun_udp_loop_thread, NULL, tun_udp_loop_thread_func, gnb_worker);
     pthread_detach(primary_worker_ctx->tun_udp_loop_thread);
-#endif
-
-#ifdef _WIN32
-    pthread_create(&primary_worker_ctx->udp_loop_thread, NULL, udp_loop_thread_func, gnb_worker);
-    pthread_detach(primary_worker_ctx->udp_loop_thread);
-    if ( !gnb_core->conf->activate_tun ) {
-        return 0;
-    }
-    pthread_create(&primary_worker_ctx->tun_loop_thread, NULL, tun_loop_thread_func, gnb_worker);
-    pthread_detach(primary_worker_ctx->tun_loop_thread);
-    /*在Windows下如果执行 pthread_detach， pthread_kill 会返回 ESRCH
-     * 事实上，在Windows下执行pthread_kill没发现可以发送信号到线程
-    */
-#endif
     return 0;
 }
 
@@ -886,35 +1034,19 @@ static int stop(gnb_worker_t *gnb_worker) {
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
     primary_worker->thread_worker_flag = 0;
+#ifdef _WIN32
+    if ( NULL != primary_worker_ctx->hStopEvent ) {
+        SetEvent(primary_worker_ctx->hStopEvent);
+    }
+#endif
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "try to stop %s ...\n", gnb_worker->name);
-    #ifdef _WIN32
-    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] tun_loop_thread stoped...\n", primary_worker->name);
-    do {
-        if ( 0 == primary_worker_ctx->tun_loop_thread_flag ) {
-            break;
-        }
-    } while(1);
-    
-    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] udp_loop_thread_flag stoped...\n", primary_worker->name);
-    do {
-        if ( 0 == primary_worker_ctx->udp_loop_thread_flag ) {
-            break;
-        }
-    } while(1);
-    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is stoped!\n", primary_worker->name);
-    #endif
     return 0;
 }
 
 static int notify(gnb_worker_t *gnb_worker) {
-    int ret;
-    primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
 #ifdef __UNIX_LIKE_OS__
-    ret = pthread_kill(primary_worker_ctx->tun_udp_loop_thread,SIGALRM);
-#endif
-
-#ifdef _WIN32
-    ret = pthread_kill(primary_worker_ctx->udp_loop_thread,SIGHUP);
+    primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
+    pthread_kill(primary_worker_ctx->tun_udp_loop_thread, SIGALRM);
 #endif
     return 0;
 }

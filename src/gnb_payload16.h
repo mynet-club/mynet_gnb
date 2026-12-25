@@ -23,6 +23,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <netinet/in.h>
+#endif
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #pragma pack(push, 1)
 typedef struct _gnb_payload16_t{
     uint16_t size;
@@ -56,7 +65,18 @@ typedef struct _gnb_payload16_ctx_t {
 gnb_payload16_ctx_t* gnb_payload16_ctx_init(gnb_payload16_ctx_t *gnb_payload16_ctx, gnb_payload16_t *gnb_payload16, uint16_t max_payload_size);
 typedef int (*gnb_payload16_handle_cb_t)(gnb_payload16_t *gnb_payload16, void *ctx);
 int gnb_payload16_handle(void *data, size_t data_size, gnb_payload16_ctx_t *gnb_payload16_ctx, gnb_payload16_handle_cb_t cb);
-#define GNB_PAYLOAD16_FRAME_SIZE(payload) gnb_payload16_size(payload)
-#define GNB_PAYLOAD16_DATA_SIZE(payload)  gnb_payload16_data_len(payload)
+/*
+ * 获取 payload 帧总长度（含 4 字节头部）与数据区长度（不含头部）。
+ * 注意：
+ * 1. GNB_PAYLOAD16_DATA_SIZE 当前内置了 size < GNB_PAYLOAD16_HEAD_SIZE 的下溢保护
+ *    （非法帧长时返回 0，避免 uint16_t 下溢为 65532~65535 引发越界读），仅作为过渡期安全保护。
+ * 2. 所有调用方必须自行校验返回值的合法下界与上界（例如与具体协议帧结构体大小、缓冲区容量比对），
+ *    不得依赖此宏做完整性校验；待全部调用方边界检查规范后，可考虑简化为直接相减。
+ */
+#define GNB_PAYLOAD16_FRAME_SIZE(payload) ((uint16_t)ntohs((payload)->size))
+#define GNB_PAYLOAD16_DATA_SIZE(payload) ({ \
+    uint16_t _p16_size = ntohs((payload)->size); \
+    (uint16_t)(_p16_size < GNB_PAYLOAD16_HEAD_SIZE ? 0 : (_p16_size - GNB_PAYLOAD16_HEAD_SIZE)); \
+})
 
 #endif

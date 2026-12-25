@@ -77,17 +77,32 @@ unsigned long long gnb_ntohll(unsigned long long val) {
 #endif
 }
 
-char get_netmask_class(uint32_t addr4){
-    if (  !(~(IN_CLASSA_NET) &  ntohl(addr4))  ) {
-        return 'a';
+int gnb_netmask_to_prefix_len(uint32_t netmask_addr4) {
+    uint32_t mask = ntohl(netmask_addr4);
+    int prefix_len = 0;
+    // 从最高位开始统计连续的 1
+    while ( mask & 0x80000000u ) {
+        prefix_len++;
+        mask <<= 1;
     }
-    if (  !(~(IN_CLASSB_NET) &  ntohl(addr4))  ) {
-        return 'b';
+    // 合法的 CIDR 掩码必须是高位连续 1 且低位全为 0，统计完前导 1 后剩余位必须全为 0
+    if ( 0 != mask ) {
+        return -1;
     }
-    if (  !(~(IN_CLASSC_NET) &  ntohl(addr4))  ) {
-        return 'c';
+    return prefix_len;
+}
+
+uint32_t gnb_prefix_len_to_netmask(int prefix_len) {
+    if ( prefix_len <= 0 ) {
+        return 0;
     }
-    return 'n';
+    if ( prefix_len >= 32 ) {
+        return 0xFFFFFFFFu;
+    }
+    // 32 位全 1 向左移出主机位数(32 - prefix_len)，右侧自动补 0，得到高 prefix_len 位全 1 的子网掩码
+    uint32_t host_bits = (uint32_t)(32 - prefix_len);
+    uint32_t mask = 0xFFFFFFFFu << host_bits;
+    return htonl(mask);
 }
 
 int gnb_address_list_find(gnb_address_list_t *address_list, gnb_address_t *address) {
@@ -195,7 +210,7 @@ char * gnb_sockaddr_in6_str(struct sockaddr_in6 *in6, char *dest, uint8_t addr_s
     snprintf(dest, GNB_IP6_PORT_STRING_SIZE,"%s",buf);
     char *p;
     if ( addr_secure ) {
-        p = dest+1;
+        p = dest;
         while ( '\0' != *p ) {
             if ( ':' == *p ) {
                 break;
@@ -428,26 +443,41 @@ int gnb_determine_subnet4(struct in_addr addr4_a, struct in_addr addr4_b, struct
 //unuse
 gnb_address_t gnb_get_address4_from_string(const char *sockaddress4_string) {
     gnb_address_t address;
-    memset(&address,0,sizeof(gnb_address_t));
+    memset(&address, 0, sizeof(gnb_address_t));
+    if ( NULL == sockaddress4_string ) {
+        return address;
+    }
     unsigned long int ul;
     char sockaddress4_string_copy[GNB_IP4_PORT_STRING_SIZE];
-    int sockaddress4_string_len = strlen(sockaddress4_string);
+    size_t sockaddress4_string_len = strlen(sockaddress4_string);
+    if ( sockaddress4_string_len >= sizeof(sockaddress4_string_copy) ) {
+        return address;
+    }
     memcpy(sockaddress4_string_copy, sockaddress4_string, sockaddress4_string_len);
-    int i;
+    sockaddress4_string_copy[sockaddress4_string_len] = '\0';
+    size_t i;
     char *p = sockaddress4_string_copy;
-    for ( i=0; i<sockaddress4_string_len; i++) {
+    for ( i = 0; i < sockaddress4_string_len; i++ ) {
         if ( ':' == *p ) {
             *p = '\0';
             break;
         }
         p++;
     }
+    if ( i == sockaddress4_string_len ) {
+        return address;
+    }
     p++;
+    if ( '\0' == *p ) {
+        return address;
+    }
     ul = strtoul(p, NULL, 10);
     if ( ULONG_MAX == ul ) {
         return address;
     }
-    inet_pton(AF_INET, sockaddress4_string_copy, &address.address.addr4);
+    if ( 1 != inet_pton(AF_INET, sockaddress4_string_copy, &address.address.addr4) ) {
+        return address;
+    }
     uint16_t port = (uint16_t)ul;
     address.port = htons(port);
     address.type = AF_INET;

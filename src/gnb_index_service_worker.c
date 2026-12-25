@@ -103,6 +103,7 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     key_address->uuid64 = gnb_ntohll(post_addr_frame->data.src_uuid64);
     gnb_address_t *address = alloca(sizeof(gnb_address_t));
+    memset(address, 0, sizeof(gnb_address_t));
     address->ts_sec = index_service_worker_ctx->now_time_sec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         if ( index_service_worker_ctx->now_time_sec - key_address->last_post_addr6_sec < GNB_POST_ADDR_LIMIT_SEC ) {
@@ -321,6 +322,7 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
     gnb_address_list_t *address6_list = (gnb_address_list_t *)l_key_address->address6_list_block;
     gnb_address_list_t *address4_list = (gnb_address_list_t *)l_key_address->address4_list_block;
     gnb_address_t *address = alloca(sizeof(gnb_address_t));
+    memset(address, 0, sizeof(gnb_address_t));
     address->ts_sec = index_service_worker_ctx->now_time_sec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         gnb_address6_set(address, &sockaddress->addr.in6);

@@ -45,19 +45,25 @@ void bind_socket_if(gnb_core_t *gnb_core) {
     if ( '\0' == gnb_core->conf->socket_ifname[0] ) {
         return;
     }
-    int i;
-    for ( i=0; i < gnb_core->conf->udp6_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv6_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
+    /* macOS 下通过 if_nametoindex + IP_BOUND_IF / IPV6_BOUND_IF 将底层 UDP 套接字绑定到指定物理网卡 */
+    unsigned int if_index = if_nametoindex(gnb_core->conf->socket_ifname);
+    if ( 0 == if_index ) {
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "bind_socket_if invalid ifname [%s]\n", gnb_core->conf->socket_ifname);
+        return;
     }
-    for ( i=0; i < gnb_core->conf->udp4_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv4_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
+    int i;
+    for ( i = 0; i < gnb_core->conf->udp6_socket_num; i++ ) {
+        setsockopt(gnb_core->udp_ipv6_sockets[i], IPPROTO_IPV6, IPV6_BOUND_IF, &if_index, sizeof(if_index));
+    }
+    for ( i = 0; i < gnb_core->conf->udp4_socket_num; i++ ) {
+        setsockopt(gnb_core->udp_ipv4_sockets[i], IPPROTO_IP, IP_BOUND_IF, &if_index, sizeof(if_index));
     }
 }
 
 static void if_up_script(gnb_core_t *gnb_core) {
     int ret;
     char cmd[1024];
-    snprintf(cmd,1024,"%s/scripts/%s > /dev/null 2>&1",gnb_core->conf->conf_dir,"if_up_darwin.sh");
+    snprintf(cmd, 1024, "\"%s/scripts/%s\" > /dev/null 2>&1", gnb_core->conf->conf_dir, "if_up_darwin.sh");
     ret = system(cmd);
     if ( -1==ret || 0==ret ) {
         return;
@@ -68,7 +74,7 @@ static void if_up_script(gnb_core_t *gnb_core) {
 static void if_down_script(gnb_core_t *gnb_core) {
     int ret;
     char cmd[1024];
-    snprintf(cmd,1024,"%s/scripts/%s > /dev/null 2>&1",gnb_core->conf->conf_dir,"if_down_darwin.sh");
+    snprintf(cmd, 1024, "\"%s/scripts/%s\" > /dev/null 2>&1", gnb_core->conf->conf_dir, "if_down_darwin.sh");
     ret = system(cmd);
     if ( -1==ret || 0==ret ) {
         return;
@@ -121,8 +127,10 @@ static void set_route4(gnb_core_t *gnb_core) {
     wlen = write(s, &rtmsg, sizeof(rtmsg));
     if ( -1==wlen ) {
         perror("#set_route4 write");
+        close(s);
         return;
     }
+    close(s);
     return;
 }
 
@@ -206,6 +214,7 @@ static void setifmtu(char *if_name,int mtu) {
     ifr.ifr_mtu = mtu;
     if ( (socket_fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0 ) {
         perror("socket ");
+        return;
     }
     int ret =  ioctl(socket_fd, SIOCSIFMTU, &ifr);
     if ( -1 == ret ) {
@@ -237,6 +246,7 @@ static int set_addr4(char *if_name, char *ip, char *netmask) {
     if ( -1 == ret ) {
         perror("ioctl");
     }
+    close(socket_fd);
     return 0;
 }
 
@@ -247,9 +257,12 @@ static int open_tun_darwin(gnb_core_t *gnb_core) {
         return -1;
     }
     gnb_core->tun_fd = tun_alloc(gnb_core->ifname);
-    memset(gnb_core->ifname,0,IFNAMSIZ);
+    if ( gnb_core->tun_fd < 0 ) {
+        return -1;
+    }
+    memset(gnb_core->ifname, 0, IFNAMSIZ);
     socklen_t ifname_len = IFNAMSIZ;
-    getsockopt (gnb_core->tun_fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, gnb_core->ifname, &ifname_len);
+    getsockopt(gnb_core->tun_fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, gnb_core->ifname, &ifname_len);
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
         set_addr4(gnb_core->ifname,
                   gnb_in4_addr_str(&gnb_core->local_node->tun_addr4, address_string1, 0),
@@ -314,6 +327,7 @@ static int write_tun_darwin(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
 static int close_tun_darwin(gnb_core_t *gnb_core) {
     if_down_script(gnb_core);
     close(gnb_core->tun_fd);
+    gnb_core->tun_fd = -1;
     return 0;
 }
 

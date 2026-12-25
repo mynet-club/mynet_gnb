@@ -45,6 +45,10 @@ install: $(GNB) $(GNB_CTL) $(GNB_CRYPTO) $(GNB_ES)
 	cp $(GNB_CRYPTO) ./bin/
 	cp $(GNB_ES)     ./bin/
 
+.PHONY: conf
+conf:
+	gnb_config/gnb_config.sh
+
 clean:
 	find . -name "*.o" -exec rm -f {} \;	
 	rm -f $(GNB) $(GNB_CTL) $(GNB_CRYPTO) $(GNB_ES)

@@ -25,8 +25,8 @@ typedef struct _gnb_ring_buffer_fixed_t {
     size_t memory_size;
     volatile unsigned int head_idx;
     volatile unsigned int tail_idx;
-    unsigned char blocks[0];
-} __attribute__ ((aligned (4))) gnb_ring_buffer_fixed_t;
+    unsigned char blocks[0] __attribute__ ((aligned (8)));
+} gnb_ring_buffer_fixed_t;
 
 /*
  block_num_mask must be:

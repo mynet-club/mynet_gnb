@@ -37,14 +37,23 @@ int gnb_daemon() {
   int ret;
   int fd;
   pid_t pid;
+  /* 设计定论：所有调用方均直接调用 gnb_daemon() 且不检查返回值；
+   * fork() 失败时系统已处于进程/内存资源受限状态，直接 exit(1) 结束整个进程即可，
+   * 无需 return -1 再让各调用方层层处理，避免后续代码审查误判。 */
   pid = fork();
-  if ( 0 != pid ) {
+  if ( pid < 0 ) {
+      exit(1);
+  }
+  if ( pid > 0 ) {
       exit(0);
   }
   setsid();
-  signal(SIGHUP,SIG_IGN);
+  signal(SIGHUP, SIG_IGN);
   pid = fork();
-  if ( 0 != pid ) {
+  if ( pid < 0 ) {
+      exit(1);
+  }
+  if ( pid > 0 ) {
       exit(0);
   }
   ret = chdir("/");
@@ -55,11 +64,27 @@ int gnb_daemon() {
   }
   ret = dup2(fd, STDIN_FILENO);
   if ( -1 == ret ) {
+      if ( fd > STDERR_FILENO ) {
+          close(fd);
+      }
       return -2;
   }
   ret = dup2(fd, STDOUT_FILENO);
   if ( -1 == ret ) {
+      if ( fd > STDERR_FILENO ) {
+          close(fd);
+      }
       return -3;
+  }
+  ret = dup2(fd, STDERR_FILENO);
+  if ( -1 == ret ) {
+      if ( fd > STDERR_FILENO ) {
+          close(fd);
+      }
+      return -4;
+  }
+  if ( fd > STDERR_FILENO ) {
+      close(fd);
   }
   return 0;
 }

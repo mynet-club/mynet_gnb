@@ -67,6 +67,10 @@ typedef struct _pf_worker_ctx_t{
     gnb_core_t *gnb_core;
     gnb_pf_core_t  *pf_core;
     pthread_t thread_worker;
+#ifdef _WIN32
+    /* Windows 下使用自动重置事件替代无效的 pthread_kill(SIGALRM)，实现入队与停机零延迟唤醒 */
+    HANDLE hNotifyEvent;
+#endif
 }pf_worker_ctx_t;
 
 static void handle_queue(gnb_core_t *gnb_core, gnb_worker_t *pf_worker){
@@ -104,13 +108,16 @@ static void* thread_worker_func( void *data ) {
     gnb_worker_t *pf_worker = (gnb_worker_t *)data;
     pf_worker_ctx_t *pf_worker_ctx = pf_worker->ctx;
     gnb_core_t *gnb_core = pf_worker_ctx->gnb_core;
-    pf_worker->thread_worker_flag     = 1;
     pf_worker->thread_worker_run_flag = 1;
     gnb_worker_wait_primary_worker_started(gnb_core);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_PF, "start %s success!\n", pf_worker->name);
     do{
         handle_queue(gnb_core, pf_worker);
+#ifdef _WIN32
+        WaitForSingleObject(pf_worker_ctx->hNotifyEvent, 100);
+#else
         GNB_SLEEP_MILLISECOND(100);
+#endif
     } while(pf_worker->thread_worker_flag);
     pf_worker->thread_worker_run_flag = 0;
     return NULL;
@@ -126,6 +133,9 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     size_t memory_size;
     memset(pf_worker_ctx, 0, sizeof(pf_worker_ctx_t));
     pf_worker_ctx->gnb_core = gnb_core;
+#ifdef _WIN32
+    pf_worker_ctx->hNotifyEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+#endif
     pf_worker_ctx->pf_core = gnb_pf_core_init(gnb_core->heap, 32);
     gnb_pf_core_t *pf_core = pf_worker_ctx->pf_core;
     if ( 1==gnb_core->conf->if_dump ) {
@@ -165,7 +175,6 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     }
 
 skip_crypto:
-    gnb_pf_init(gnb_core, pf_core->pf_install_array);
     gnb_pf_core_conf(gnb_core, pf_core);
     gnb_pf_init(gnb_core, pf_core->pf_install_array);
     gnb_pf_conf(gnb_core, pf_core->pf_install_array);
@@ -186,11 +195,19 @@ static void release(gnb_worker_t *gnb_worker) {
     pf_worker_ctx_t *pf_worker_ctx =  (pf_worker_ctx_t *)gnb_worker->ctx;
     gnb_core_t *gnb_core = pf_worker_ctx->gnb_core;
     gnb_pf_core_t *pf_core = pf_worker_ctx->pf_core;
+#ifdef _WIN32
+    if ( NULL != pf_worker_ctx->hNotifyEvent ) {
+        CloseHandle(pf_worker_ctx->hNotifyEvent);
+        pf_worker_ctx->hNotifyEvent = NULL;
+    }
+#endif
     gnb_pf_core_release(gnb_core, pf_core);
 }
 
 static int start(gnb_worker_t *gnb_worker) {
     pf_worker_ctx_t *pf_worker_ctx =  (pf_worker_ctx_t *)gnb_worker->ctx;
+    /* 在创建线程前先置运行标志，避免启动后立即 stop() 与线程入口置位竞态 */
+    gnb_worker->thread_worker_flag = 1;
     pthread_create(&pf_worker_ctx->thread_worker, NULL, thread_worker_func, gnb_worker);
     pthread_detach(pf_worker_ctx->thread_worker);
     return 0;
@@ -200,14 +217,24 @@ static int stop(gnb_worker_t *gnb_worker) {
     pf_worker_ctx_t *pf_worker_ctx =  (pf_worker_ctx_t *)gnb_worker->ctx;
     gnb_core_t *gnb_core = pf_worker_ctx->gnb_core;
     gnb_worker->thread_worker_flag = 0;
+#ifdef _WIN32
+    if ( NULL != pf_worker_ctx->hNotifyEvent ) {
+        SetEvent(pf_worker_ctx->hNotifyEvent);
+    }
+#endif
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_PF, "try to stop %s ...\n", gnb_worker->name);
     return 0;
 }
 
 static int notify(gnb_worker_t *gnb_worker){
-    int ret;
     pf_worker_ctx_t *pf_worker_ctx =  (pf_worker_ctx_t *)gnb_worker->ctx;
-    ret = pthread_kill(pf_worker_ctx->thread_worker,SIGALRM);
+#ifdef _WIN32
+    if ( NULL != pf_worker_ctx->hNotifyEvent ) {
+        SetEvent(pf_worker_ctx->hNotifyEvent);
+    }
+#else
+    pthread_kill(pf_worker_ctx->thread_worker, SIGALRM);
+#endif
     return 0;
 }
 

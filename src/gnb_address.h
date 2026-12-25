@@ -32,7 +32,8 @@ static char gnb_address_static_str2[GNB_IP6_PORT_STRING_SIZE];
 
 unsigned long long gnb_ntohll(unsigned long long val);
 unsigned long long gnb_htonll(unsigned long long val);
-char get_netmask_class(uint32_t addr4);
+int gnb_netmask_to_prefix_len(uint32_t netmask_addr4);
+uint32_t gnb_prefix_len_to_netmask(int prefix_len);
 
 char * gnb_in4_addr_str(void *byte4,  char *dest, uint8_t addr_secure);
 char * gnb_in6_addr_str(void *byte16, char *dest, uint8_t addr_secure);

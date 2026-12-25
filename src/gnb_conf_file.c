@@ -44,6 +44,30 @@ gnb_node_t * gnb_node_init(gnb_core_t *gnb_core, gnb_uuid_t uuid64);
 int check_listen_string(char *listen_string);
 void gnb_setup_listen_addr_port(char *listen_address6_string, uint16_t *port_ptr, char *sockaddress_string, int addr_type);
 int gnb_test_field_separator(char *config_string);
+int gnb_parse_route4_config_line(const char *line_buffer, gnb_uuid_t *uuid64_out, char *ipv4_str_out, uint32_t *addr4_out, uint32_t *netmask_out, int *prefix_len_out);
+
+static int read_config_line(FILE *file, char *line_buffer, size_t line_buffer_size) {
+    while ( NULL != fgets(line_buffer, (int)line_buffer_size, file) ) {
+        size_t len = strcspn(line_buffer, "\r\n");
+        line_buffer[len] = '\0';
+        while ( len > 0 && (' ' == line_buffer[len - 1] || '\t' == line_buffer[len - 1]) ) {
+            line_buffer[len - 1] = '\0';
+            len--;
+        }
+        char *p = line_buffer;
+        while ( ' ' == *p || '\t' == *p ) {
+            p++;
+        }
+        if ( '\0' == *p || '#' == *p ) {
+            continue;
+        }
+        if ( p != line_buffer ) {
+            memmove(line_buffer, p, strlen(p) + 1);
+        }
+        return 1;
+    }
+    return 0;
+}
 
 static void address_file_config(gnb_core_t *gnb_core)  {
     int ret;
@@ -68,14 +92,7 @@ static void address_file_config(gnb_core_t *gnb_core)  {
     uint16_t port = 0;
     int i = 0;
     i = 0;
-    do {
-        num = fscanf(file,"%1024s\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ( '#' == line_buffer[0] ) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         ret = gnb_test_field_separator(line_buffer);
         if ( GNB_CONF_FIELD_SEPARATOR_TYPE_SLASH == ret ) {
             num = sscanf(line_buffer,"%16[^/]/%llu/%46[^/]/%hu\n", attrib_string, &uuid64, host_string, &port);
@@ -95,11 +112,15 @@ static void address_file_config(gnb_core_t *gnb_core)  {
         address_st.port = htons(port);
         if ( NULL != strchr(host_string, '.') ) {
             //ipv4
-            inet_pton(AF_INET, host_string, (struct in_addr *)&address_st.m_address4);
+            if ( 1 != inet_pton(AF_INET, host_string, (struct in_addr *)&address_st.m_address4) ) {
+                continue;
+            }
             address_st.type = AF_INET;
         } else if ( NULL != strchr(host_string, ':') ) {
             //ipv6
-            inet_pton(AF_INET6, host_string, (struct in_addr *)&address_st.m_address6);
+            if ( 1 != inet_pton(AF_INET6, host_string, (struct in_addr *)&address_st.m_address6) ) {
+                continue;
+            }
             address_st.type = AF_INET6;
         } else {
             continue;
@@ -154,7 +175,7 @@ static void address_file_config(gnb_core_t *gnb_core)  {
             gnb_add_forward_node_ring(gnb_core, uuid64);
         }
         
-    } while(1);
+    }
     fclose(file);
     return;
 }
@@ -180,14 +201,7 @@ static void load_node_cache(gnb_core_t *gnb_core) {
     uint16_t port = 0;
     char key512_hex_string[128+1];
     int i = 0;
-    do {
-        num = fscanf(file,"%1024s\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ('#' == line_buffer[0]) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         ret = gnb_test_field_separator(line_buffer);
         if ( GNB_CONF_FIELD_SEPARATOR_TYPE_SLASH == ret ) {
             num = sscanf(line_buffer,"%16[^/]/%llu/%46[^/]/%hu/%128s\n", attrib_string, &uuid64, host_string, &port, key512_hex_string);
@@ -234,7 +248,7 @@ static void load_node_cache(gnb_core_t *gnb_core) {
         } else if ( AF_INET == address_st.type ) {
             gnb_address_list_update(push_address_list, &address_st);
         }
-    } while(1);
+    }
     fclose(file);
     return;
 }
@@ -253,6 +267,7 @@ void local_node_file_config(gnb_conf_t *conf) {
     }
 
     char line_buffer[1024+1];
+    char path_buf[1024+1];
     char field[256];
     char value[256];
     int  value_int;
@@ -264,14 +279,7 @@ void local_node_file_config(gnb_conf_t *conf) {
     int listen6_idx = 0;
     int listen4_idx = 0;
 
-    do {
-        num = fscanf(file,"%1024[^\n]\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ('#' == line_buffer[0]) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         if ( !strncmp(line_buffer, "ifname", sizeof("ifname")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %16s", field, value);
             if ( 2 != num ) {
@@ -288,12 +296,13 @@ void local_node_file_config(gnb_conf_t *conf) {
                 printf("config if-drv error in [%s]\n", node_conf_file);
                 exit(1);
             }
-            if ( !strncmp(value, "wintun", sizeof("wintun")-1) ) {
-                conf->if_drv = GNB_IF_DRV_TYPE_TAP_WINTUN;
-            } else if ( !strncmp(value, "tap-windows", sizeof("tap-windows")-1) ) {
-                conf->if_drv = GNB_IF_DRV_TYPE_TAP_WINDOWS;
-            } else {
+            if ( 0 == strcmp(value, "wintun") ) {
+                conf->if_drv = GNB_IF_DRV_TYPE_WINTUN;
+            } else if ( 0 == strcmp(value, "default") ) {
                 conf->if_drv = GNB_IF_DRV_TYPE_DEFAULT;
+            } else {
+                printf("config if-drv [%s] unsupported in [%s]\n", value, node_conf_file);
+                exit(1);
             }
         }
         if ( !strncmp(line_buffer, "nodeid", sizeof("nodeid")-1) ) {
@@ -314,36 +323,45 @@ void local_node_file_config(gnb_conf_t *conf) {
                 port_host = (uint16_t)strtoul(value, NULL, 10);
                 snprintf(listen_sockaddress6_string, GNB_IP6_PORT_STRING_SIZE, "[:::%d]",   port_host);
                 snprintf(listen_sockaddress4_string, GNB_IP4_PORT_STRING_SIZE, "0.0.0.0:%d", port_host);
-                if ( '[' != conf->listen_address6_string[0] ) {
-                    gnb_setup_listen_addr_port(conf->listen_address6_string, &conf->udp6_ports[listen6_idx], listen_sockaddress6_string, AF_INET6);
-                } else {
-                    conf->udp6_ports[listen6_idx] = port_host;
+                if ( listen6_idx < GNB_MAX_UDP6_SOCKET_NUM ) {
+                    if ( '\0' == conf->listen_address6_string[0] ) {
+                        gnb_setup_listen_addr_port(conf->listen_address6_string, &conf->udp6_ports[listen6_idx], listen_sockaddress6_string, AF_INET6);
+                    } else {
+                        conf->udp6_ports[listen6_idx] = port_host;
+                    }
+                    listen6_idx++;
                 }
-                if ( '\0' != conf->listen_address4_string[0] ) {
-                    gnb_setup_listen_addr_port(conf->listen_address4_string, &conf->udp4_ports[listen4_idx], listen_sockaddress4_string, AF_INET);
-                } else {
-                    conf->udp4_ports[listen4_idx] = port_host;
+                if ( listen4_idx < GNB_MAX_UDP4_SOCKET_NUM ) {
+                    if ( '\0' == conf->listen_address4_string[0] ) {
+                        gnb_setup_listen_addr_port(conf->listen_address4_string, &conf->udp4_ports[listen4_idx], listen_sockaddress4_string, AF_INET);
+                    } else {
+                        conf->udp4_ports[listen4_idx] = port_host;
+                    }
+                    listen4_idx++;
                 }
-                listen6_idx++;
-                listen4_idx++;
             } else if ( 6 == ret ) {
-                strncpy(listen_sockaddress6_string, value, GNB_IP6_PORT_STRING_SIZE);
-                listen_sockaddress6_string[GNB_IP6_PORT_STRING_SIZE-1] = '\0';
-                gnb_setup_listen_addr_port(conf->listen_address6_string, &conf->udp6_ports[listen6_idx], listen_sockaddress6_string, AF_INET6);
-                listen6_idx++;
+                if ( listen6_idx < GNB_MAX_UDP6_SOCKET_NUM ) {
+                    strncpy(listen_sockaddress6_string, value, GNB_IP6_PORT_STRING_SIZE);
+                    listen_sockaddress6_string[GNB_IP6_PORT_STRING_SIZE-1] = '\0';
+                    gnb_setup_listen_addr_port(conf->listen_address6_string, &conf->udp6_ports[listen6_idx], listen_sockaddress6_string, AF_INET6);
+                    listen6_idx++;
+                }
             } else if ( 4 == ret ) {
-                strncpy(listen_sockaddress4_string, value, GNB_IP4_PORT_STRING_SIZE);
-                listen_sockaddress4_string[GNB_IP4_PORT_STRING_SIZE-1] = '\0';
-                gnb_setup_listen_addr_port(conf->listen_address4_string, &conf->udp4_ports[listen4_idx], listen_sockaddress4_string, AF_INET);
-                listen4_idx++;
+                if ( listen4_idx < GNB_MAX_UDP4_SOCKET_NUM ) {
+                    strncpy(listen_sockaddress4_string, value, GNB_IP4_PORT_STRING_SIZE);
+                    listen_sockaddress4_string[GNB_IP4_PORT_STRING_SIZE-1] = '\0';
+                    gnb_setup_listen_addr_port(conf->listen_address4_string, &conf->udp4_ports[listen4_idx], listen_sockaddress4_string, AF_INET);
+                    listen4_idx++;
+                }
             }
         }
         if ( !strncmp(line_buffer, "ctl-block", sizeof("ctl-block")-1) && 0 == conf->systemd_daemon ) {
-            num = sscanf(line_buffer, "%32[^ ] %s", field, conf->map_file);
+            num = sscanf(line_buffer, "%32[^ ] %1024s", field, path_buf);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "ctl-block", node_conf_file);
                 exit(1);
             }
+            snprintf(conf->map_file, sizeof(conf->map_file), "%s", path_buf);
         }
         if ( !strncmp(line_buffer, "socket-if-name", sizeof("socket-if-name")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %15s", field, conf->socket_ifname);
@@ -353,11 +371,12 @@ void local_node_file_config(gnb_conf_t *conf) {
             }
         }
         if ( !strncmp(line_buffer, "pid-file", sizeof("pid-file")-1) && 0 == conf->systemd_daemon ) {
-            num = sscanf(line_buffer, "%32[^ ] %s", field, conf->pid_file);
+            num = sscanf(line_buffer, "%32[^ ] %1024s", field, path_buf);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "pid-file", node_conf_file);
                 exit(1);
             }
+            snprintf(conf->pid_file, sizeof(conf->pid_file), "%s", path_buf);
         }
         if ( !strncmp(line_buffer, "multi-socket", sizeof("multi-socket")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %4s", field, value);
@@ -579,16 +598,17 @@ void local_node_file_config(gnb_conf_t *conf) {
         if ( !strncmp(line_buffer, "detect-interval", sizeof("detect-interval")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %u,%u", field, &conf->address_detect_interval_usec, &conf->full_detect_interval_sec);
             if ( 3 != num ) {
-                printf("config %s error in [%s]\n", "detect-interval-usec", node_conf_file);
+                printf("config %s error in [%s]\n", "detect-interval", node_conf_file);
                 exit(1);
             }
         }
         if ( !strncmp(line_buffer, "log-file-path", sizeof("log-file-path")-1) && 0 == conf->systemd_daemon ) {
-            num = sscanf(line_buffer, "%32[^ ] %s", field, conf->log_path);
+            num = sscanf(line_buffer, "%32[^ ] %1024s", field, path_buf);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "log-file-path", node_conf_file);
                 exit(1);
             }
+            snprintf(conf->log_path, sizeof(conf->log_path), "%s", path_buf);
         }
         if ( !strncmp(line_buffer, "log-udp4", sizeof("log-udp4")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %23s", field, conf->log_udp_sockaddress4_string);
@@ -601,7 +621,7 @@ void local_node_file_config(gnb_conf_t *conf) {
             }
         }
         if (!strncmp(line_buffer, "log-udp-type", sizeof("log-udp-type")-1) ) {
-            num = sscanf(line_buffer, "%32[^ ] %2s", field, value);
+            num = sscanf(line_buffer, "%32[^ ] %16s", field, value);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "log-udp-type", node_conf_file);
                 exit(1);
@@ -692,13 +712,6 @@ void local_node_file_config(gnb_conf_t *conf) {
             }
             conf->detect_log_level = log_level;
         }
-        if ( !strncmp(line_buffer, "log-file-path", sizeof("log-file-path")-1) ) {
-            num = sscanf(line_buffer, "%32[^ ] %512s", field, conf->log_path);
-            if ( 2 != num ) {
-                printf("config %s error in [%s]\n", "log-file-path", node_conf_file);
-                exit(1);
-            }
-        }
         if ( !strncmp(line_buffer, "pf-route ", sizeof("pf-route ")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %128s", field, conf->pf_route);
             if ( 2 != num ) {
@@ -723,23 +736,34 @@ void local_node_file_config(gnb_conf_t *conf) {
             if ( !strncmp(value, "none", 16) ) {
                 conf->pf_bits &= ~(GNB_PF_BITS_CRYPTO_XOR | GNB_PF_BITS_CRYPTO_ARC4);
             } else if ( !strncmp(value, "xor", 16) ) {
+                conf->pf_bits &= ~(GNB_PF_BITS_CRYPTO_XOR | GNB_PF_BITS_CRYPTO_ARC4);
                 conf->pf_bits |= GNB_PF_BITS_CRYPTO_XOR;
             } else if ( !strncmp(value, "arc4", 16) ) {
+                conf->pf_bits &= ~(GNB_PF_BITS_CRYPTO_XOR | GNB_PF_BITS_CRYPTO_ARC4);
                 conf->pf_bits |= GNB_PF_BITS_CRYPTO_ARC4;
             } else {
+                conf->pf_bits &= ~(GNB_PF_BITS_CRYPTO_XOR | GNB_PF_BITS_CRYPTO_ARC4);
                 conf->pf_bits |= GNB_PF_BITS_CRYPTO_XOR;
             }
         }
-        if (!strncmp(line_buffer, "zip", sizeof("zip")-1) ) {
-            num = sscanf(line_buffer,"%32[^ ] %10s", field, value);
+        if ( !strncmp(line_buffer, "zip ", sizeof("zip ")-1) ) {
+            num = sscanf(line_buffer, "%32[^ ] %10s", field, value);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "zip", node_conf_file);
                 exit(1);
             }
-            if ( !strncmp(value, "auto", sizeof("auto")-1) ) {
+            if ( !strncmp(value, "off", sizeof("off")-1) ) {
+                conf->zip_level = 0;
+            } else if ( !strncmp(value, "auto", sizeof("auto")-1) ) {
                 conf->zip = GNB_ZIP_AUTO;
+                if ( 0 == conf->zip_level ) {
+                    conf->zip_level = 1;
+                }
             } else if ( !strncmp(value, "force", sizeof("force")-1) ) {
                 conf->zip = GNB_ZIP_FORCE;
+                if ( 0 == conf->zip_level ) {
+                    conf->zip_level = 1;
+                }
             } else {
                 conf->zip = GNB_ZIP_AUTO;
             }
@@ -800,11 +824,20 @@ void local_node_file_config(gnb_conf_t *conf) {
                 conf->universal_relay1 = 0;
             }
         }
-    } while(1);
+    }
     fclose(file);
     if ( 1 == conf->multi_socket ) {
         conf->udp6_socket_num = 1;
         conf->udp4_socket_num = 5;
+    } else {
+        conf->udp6_socket_num = 1;
+        conf->udp4_socket_num = 1;
+    }
+    if ( !(conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) ) {
+        conf->udp6_socket_num = 0;
+    }
+    if ( !(conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) ) {
+        conf->udp4_socket_num = 0;
     }
     if ( 0 == conf->udp6_ports[ 0 ] ) {
         conf->udp6_ports[ 0 ] = 9001;
@@ -842,128 +875,111 @@ void local_node_file_config(gnb_conf_t *conf) {
         conf->index_service_lru_size = 1024*2;
         break;
     }
+    /*
+     * 设计定论（收包入口 128 字节安全余量）：
+     * 限制所有外部 UDP/TUN 收包上限为 payload_block_size - GNB_PAYLOAD_SAFETY_MARGIN(128)，
+     * 为下游统一转发追加 32 字节 foot 等尾部扩展操作预留充足物理缓冲余量，防止越界。
+     */
     conf->payload_in_block_size = conf->payload_block_size - GNB_PAYLOAD_SAFETY_MARGIN;
 }
 
-gnb_uint64_t gnb_get_node_num_from_file(gnb_conf_t *conf){
+gnb_uint64_t gnb_get_node_num_from_file(gnb_conf_t *conf) {
     gnb_uint64_t n = 0;
     FILE *file;
     gnb_uuid_t uuid64;
-    char tun_ipv4_string[INET_ADDRSTRLEN+1];
-    char tun_netmask_string[INET_ADDRSTRLEN+1];
+    uint32_t tun_addr4;
+    uint32_t tun_netmask_addr4;
+    int prefix_len;
     char route_file[PATH_MAX+NAME_MAX];
     snprintf(route_file, PATH_MAX+NAME_MAX, "%s/%s", conf->conf_dir, "route.conf");
-    file = fopen(route_file,"r");
+    file = fopen(route_file, "r");
     if ( NULL == file ) {
         printf("miss route.conf\n");
         exit(1);
     }
     char line_buffer[1024+1];
-    int num;
-    do {
-        num = fscanf(file,"%1024s\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ( '#' == line_buffer[0] ) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         if ( NULL != check_node_route(line_buffer) ) {
             continue;
         }
-        num = sscanf(line_buffer,"%llu|%16[^|]|%16[^|]",
-                &uuid64,
-                tun_ipv4_string,
-                tun_netmask_string
-        );
-        if ( 3 != num ) {
+        if ( 0 != gnb_parse_route4_config_line(line_buffer, &uuid64, NULL, &tun_addr4, &tun_netmask_addr4, &prefix_len) ) {
             continue;
         }
         n++;
-
-    } while(1);
+    }
     fclose(file);
     return n;
 }
 
 static void load_route_config(gnb_core_t *gnb_core) {
-    int ret;
     FILE *file;
     char route_file[PATH_MAX+NAME_MAX];
     gnb_uuid_t uuid64;
     uint32_t tun_addr4;
     uint32_t tun_subnet_addr4;
     uint32_t tun_netmask_addr4;
+    int prefix_len;
+    int is_host_tun_ip;
     char tun_ipv4_string[INET_ADDRSTRLEN+1];
-    char tun_netmask_string[INET_ADDRSTRLEN+1];
     char tun_ipv6_string[INET6_ADDRSTRLEN+1];
     int num;
     gnb_node_t *node;
-    gnb_node_ring_t *node_ring;
+    gnb_temp_cidr_table_stack_t temp_cidr_stack;
+
+    memset(&temp_cidr_stack, 0, sizeof(gnb_temp_cidr_table_stack_t));
+    temp_cidr_stack.list.size = GNB_CIDR_MAX_PREFIX_LEN + 1;
+
     snprintf(route_file, PATH_MAX+NAME_MAX, "%s/%s", gnb_core->conf->conf_dir, "route.conf");
-    file = fopen(route_file,"r");
+    file = fopen(route_file, "r");
     if ( NULL == file ) {
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "miss route.conf: '%s'\n", route_file);
         exit(1);
     }
     char line_buffer[1024+1];
-    char netmask_class;
     gnb_core->node_nums = 0;
-    do {
-        num = fscanf(file,"%1024s\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ( '#' == line_buffer[0] ) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         if ( NULL != check_node_route(line_buffer) ) {
             continue;
         }
-        ret = gnb_test_field_separator(line_buffer);
-        if ( GNB_CONF_FIELD_SEPARATOR_TYPE_SLASH == ret ) {
-            num = sscanf(line_buffer,"%llu/%16[^/]/%16[^/]", &uuid64, tun_ipv4_string, tun_netmask_string);
-        } else if ( GNB_CONF_FIELD_SEPARATOR_TYPE_VERTICAL == ret ) {
-            num = sscanf(line_buffer,"%llu|%16[^|]|%16[^|]", &uuid64, tun_ipv4_string, tun_netmask_string);
-        } else {
-            num = 0;
-        }
-        if ( 3 != num ) {
+        if ( 0 != gnb_parse_route4_config_line(line_buffer, &uuid64, tun_ipv4_string, &tun_addr4, &tun_netmask_addr4, &prefix_len) ) {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "invalid route config line: '%s'\n", line_buffer);
             continue;
         }
         node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, uuid64);
-        if ( NULL==node ) {
+        if ( NULL == node ) {
             node = gnb_node_init(gnb_core, uuid64);
             GNB_HASH32_UINT64_SET(gnb_core->uuid_node_map, uuid64, node);
             gnb_core->node_nums++;
         }
-        inet_pton(AF_INET, tun_ipv4_string, (struct in_addr *)&tun_addr4);
-        inet_pton(AF_INET, tun_netmask_string, (struct in_addr *)&tun_netmask_addr4);
         tun_subnet_addr4 = tun_addr4 & tun_netmask_addr4;
-        char *p = (char *)&tun_addr4;
-        //根据ip地址最后一位判断是主机还是网络，如果是主机就作为 tun 的ip
-        if ( 0 != p[3] && 0 == node->tun_addr4.s_addr ) {
-            //tun_addr4 当前版本只能被设一次，今后可能会支持多个虚拟ip
+        char *p_byte = (char *)&tun_addr4;
+        is_host_tun_ip = 0;
+        if ( 0 == node->tun_addr4.s_addr ) {
+            if ( prefix_len > 0 && prefix_len < 32 ) {
+                if ( tun_addr4 != tun_subnet_addr4 ) {
+                    is_host_tun_ip = 1;
+                }
+            } else if ( 32 == prefix_len && 0 != p_byte[3] ) {
+                is_host_tun_ip = 1;
+            }
+        }
+        if ( is_host_tun_ip ) {
+            // tun_addr4 当前版本只能被设一次，今后可能会支持多个虚拟ip
             node->tun_addr4.s_addr = tun_addr4;
             node->tun_netmask_addr4.s_addr = tun_netmask_addr4;
             node->tun_subnet_addr4.s_addr = tun_subnet_addr4;
             snprintf(tun_ipv6_string, INET6_ADDRSTRLEN, "64:ff9b::%s", tun_ipv4_string);
             inet_pton(AF_INET6, tun_ipv6_string, (struct in6_addr *)&node->tun_ipv6_addr);
             GNB_HASH32_UINT32_SET(gnb_core->ipv4_node_map, node->tun_addr4.s_addr, node);
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "route set node=%llu host tun_addr4=%s/%d netmask=%s\n",
+                     node->uuid64, GNB_IN4_ADDR_PLAINTEXT1(&node->tun_addr4.s_addr),
+                     prefix_len, GNB_IN4_ADDR_PLAINTEXT2(&node->tun_netmask_addr4.s_addr));
         } else {
-            netmask_class = get_netmask_class(tun_netmask_addr4);
-            if ( 'c' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subnetc_node_ring_map, tun_subnet_addr4, node);
-            }
-            if ( 'b' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subnetb_node_ring_map, tun_subnet_addr4, node);
-            }
-            if ( 'a' == netmask_class ) {
-                gnb_add_routenode_ring(gnb_core, gnb_core->subneta_node_ring_map, tun_subnet_addr4, node);
-            }
+            gnb_add_temp_cidr_routenode_ring(gnb_core, &temp_cidr_stack.list, prefix_len, tun_subnet_addr4, node);
         }
-    } while(1);
+    }
     fclose(file);
+    gnb_commit_cidr_route_table_list(gnb_core, &temp_cidr_stack.list);
 }
 
 static void set_node_route(gnb_core_t *gnb_core, gnb_uuid_t uuid64, char *relay_nodeids_string) {
@@ -1042,14 +1058,7 @@ static void load_route_node_config(gnb_core_t *gnb_core){
     }
     char line_buffer[1024+1];
     int num;
-    do {
-        num = fscanf(file,"%1024s\n",line_buffer);
-        if ( EOF == num ) {
-            break;
-        }
-        if ( '#' == line_buffer[0] ) {
-            continue;
-        }
+    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
         if ( NULL == check_node_route(line_buffer) ) {
             continue;
         }
@@ -1069,7 +1078,7 @@ static void load_route_node_config(gnb_core_t *gnb_core){
         } else {
             set_node_route(gnb_core, uuid64, row2_string);
         }
-    } while(1);
+    }
     fclose(file);
 }
 
