@@ -109,3 +109,11 @@ $(OUT)/test_proxy_current: $(PROXY_CURRENT) $(FORWARD_HDRS) | $(OUT)
 .PHONY: check-extension-matrix
 check-extension-matrix:
 	sh check_extension_matrix.sh
+
+# Opt-in host checks require the corresponding sibling project and SDK.
+.PHONY: check-android-host check-ios-host
+check-android-host:
+	sh check_android_host.sh
+
+check-ios-host:
+	bash check_ios_host.sh

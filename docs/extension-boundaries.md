@@ -38,3 +38,33 @@ Make 默认启用两项。以 macOS 为例，执行 `make -f Makefile.Darwin WIT
 ## 回归
 
 在 GNB 仓库执行 `make upstream-verify`。平台测试不添加业务模块头文件或链接业务库，使用本地管道和 socket pair。接入层测试使用真实 UTC 策略表及模拟的配置加载。Android 仓库的 `make test-smart-dns` 在 Linux 上使用模拟解析器验证重连。最后构建 ARM64 调试版并校验 16 KB 对齐。设备上的 VpnService 授权、真实网络切换和进程重启另行验证。
+
+## 平台与宿主复验
+
+宿主检查独立于日常 `check`。同步上游或变更宿主接口时，记录 GNB 与宿主各自的提交。下列命令在 GNB 仓库根目录执行。
+
+| 环境 | 入口 | 检查内容 |
+|---|---|---|
+| macOS / Linux | `make -C tests check-extension-matrix` | 四种组合的编译、启动与路径策略 |
+| Linux 编译机 | `NDK_HOME=/opt/android-sdk/ndk/27.2.12479018 make -C tests check-android-host` | ARM64 API 26，四组合的源文件选择、JNI 链接、启动与停止符号、ELF LOAD 段 16 KB 对齐 |
+| macOS + Xcode | `make -C tests check-ios-host` | 默认双开，macOS、iPhoneOS、模拟器静态库全量链接，macOS 执行无效 FD、停止、DNS、索引停止和 Swift 包桥接检查 |
+
+Android 需要 CMake、Ninja 和 readelf。将本机的 src、libs、mynet、tests 以及 Android 宿主 cpp 目录同步到编译机独立目录，排除旧对象。默认读取同级 mynet_android 下的 JNI 工程，也可用 ANDROID_CPP 指定 cpp 目录。另在 Linux 执行 `make -C ../mynet_android test-smart-dns`。JNI 检查不嵌入 utcd，不验证 VpnService 授权或设备网络。
+
+iOS 默认使用同级 mynet_ios，也可用 IOS_ROOT 指定宿主根目录。测试只在临时副本中将旧的 src/gnb_proxy.c 替换为扩展清单，追加头文件目录，并在编译期将 Darwin 驱动符号映射到 iOS 驱动。链接探针模拟 Go DNS 接口。正式宿主仍需接入这些构建差异。SDK 链接未覆盖签名、真机 NetworkExtension 和网络切换。
+
+### 首轮基线
+
+GNB `045f09c` 对接 Android `3aec6da` 和 iOS `915de1b`。以上宿主检查通过。Windows x64 与 OpenWrt 24.10.8 ARM64 另在编译机两个干净源码副本中完成默认构建，仅检查文件格式和架构。复验命令如下。
+
+```sh
+# Windows x64
+make -f Makefile.mingw_x86_64 CC=x86_64-w64-mingw32-gcc-posix WINDRES=x86_64-w64-mingw32-windres gnb.exe
+file gnb.exe
+
+# OpenWrt ARM64
+export STAGING_DIR=/opt/openwrt-sdk/24.10.8/armsr-armv8/staging_dir
+z=/opt/openwrt-sdk/zlib/24.10.8/aarch64_generic/usr
+make -f Makefile.openwrt CC="$(echo "$STAGING_DIR"/toolchain-*/bin/aarch64-openwrt-linux-musl-gcc)" CFLAGS="-I$z/include" LDFLAGS="-L$z/lib" gnb
+file gnb
+```
