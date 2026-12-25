@@ -15,6 +15,7 @@ UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../m
 
 ANDROID := ../mynet/platform/android
 TESTS := $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+	$(OUT)/test_proxy_multi_exit \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
 	$(OUT)/test_utc_service \
@@ -57,6 +58,9 @@ $(OUT)/test_android_poll: test_android_poll.c $(ANDROID)/gnb_android_poll.c $(AN
 $(OUT)/test_frame_valid: test_frame_valid.c ../src/gnb_frame_valid.h ../src/gnb_payload16.h ../src/gnb_def.h ../src/gnb_core_frame_type_defs.h $(wildcard ../src/*frame_type.h) ../src/gnb_route_frame.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src $< -o $@
 
+$(OUT)/test_proxy_multi_exit: test_proxy_multi_exit.c ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_proxy.h ../src/gnb.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -I../src -I../libs $< ../mynet/proxy/gnb_proxy.c -pthread -lm -o $@
+
 check: $(TESTS)
 	$(OUT)/test_proxy_current
 	$(OUT)/test_utc_forwarding
@@ -64,6 +68,7 @@ check: $(TESTS)
 	$(OUT)/test_android_driver
 	$(OUT)/test_extensions
 	$(OUT)/test_android_poll
+	$(OUT)/test_proxy_multi_exit
 	$(OUT)/test_utc_policy
 	$(OUT)/test_utc_runtime
 	$(OUT)/test_utc_service

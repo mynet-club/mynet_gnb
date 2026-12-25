@@ -82,6 +82,7 @@ typedef struct {
     uint8_t  proto;
     uint8_t  used;
     time_t   last;
+    uint64_t cfg_gen;
     gnb_uuid_t exit_uuid;
 } gnb_proxy_flow_t;
 
@@ -91,6 +92,7 @@ typedef struct {
     uint8_t  proto;
     uint8_t  used;
     time_t   last;
+    uint64_t cfg_gen;
     gnb_uuid_t exit_uuid;
 } gnb_proxy_frag_t;
 
@@ -106,13 +108,19 @@ static int proxy_flow_limit(const gnb_core_t *core) {
     return 512; /* tiny / 未配置 */
 }
 
-/* 线程安全的轻量伪随机（加权选路用；rand() 非线程安全） */
+/* 线程安全的无偏轻量伪随机（加权选路用；避免热路径 time() 系统调用与取模偏差） */
 static uint32_t proxy_rand(uint32_t n) {
-    static volatile uint32_t s = 1;
+    static volatile uint32_t s = 0x9e3779b9u;
+    if (n <= 1) {
+        return 0;
+    }
     uint32_t x = __sync_add_and_fetch(&s, 0x9e3779b9u);
-    x ^= (uint32_t)time(NULL) * 2654435761u;
-    x = x * 1664525u + 1013904223u;
-    return n ? (x % n) : 0;
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return (uint32_t)(((uint64_t)x * (uint64_t)n) >> 32);
 }
 
 /* ── 读侧开关 ─────────────────────────────────────────── */
@@ -239,6 +247,8 @@ static int parse_exit_tokens(const char *p, gnb_proxy_exit_t *out) {
     }
     if (w <= 0) {
         w = 10;
+    } else if (w > 10000) {
+        w = 10000;
     }
     if (order < 0) {
         order = 0;
@@ -673,18 +683,38 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
 }
 
 /* ── 连接表 / 分片 ─────────────────────────────────────── */
+static int proxy_active_client_gen(uint64_t *gen_out) {
+    int ok = 0;
+    proxy_rdlock(&g_proxy_lock);
+    if (NULL != g_proxy_active && g_proxy_active->enabled &&
+        (g_proxy_active->role == GNB_PROXY_ROLE_CLIENT ||
+         g_proxy_active->role == GNB_PROXY_ROLE_BOTH)) {
+        if (gen_out) {
+            *gen_out = g_proxy_active->gen;
+        }
+        ok = 1;
+    }
+    proxy_unlock(&g_proxy_lock);
+    return ok;
+}
+
 gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
                                 uint32_t dst_ip, uint8_t proto,
                                 uint16_t src_port, uint16_t dst_port,
                                 uint16_t ip_id, int is_fragment) {
     time_t now = time(NULL);
     gnb_node_t *node = NULL;
+    uint64_t active_gen = 0;
 
     proxy_locks_init();
+    if (!proxy_active_client_gen(&active_gen)) {
+        return NULL;
+    }
+
     proxy_wrlock(&g_proxy_flow_lock);
 
     if (is_fragment) {
-        /* 分片：按 (src,dst,proto,ip_id) 关联出口，30s 过期 */
+        /* 分片：按 (src,dst,proto,ip_id) 关联出口，30s 过期；出口失效或配置热更时立即重选 */
         int free_i = -1, old_i = 0;
         int i;
         for (i = 0; i < GNB_PROXY_FRAG_MAX; i++) {
@@ -703,8 +733,19 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
                 continue;
             }
             if (f->src == src_ip && f->dst == dst_ip && f->proto == proto && f->ip_id == ip_id) {
-                f->last = now;
-                node = proxy_node_lookup(gnb_core, f->exit_uuid);
+                if (f->cfg_gen == active_gen && proxy_node_available(gnb_core, f->exit_uuid, &node)) {
+                    f->last = now;
+                    proxy_unlock(&g_proxy_flow_lock);
+                    return node;
+                }
+                node = gnb_proxy_pick_exit(gnb_core, ntohl(dst_ip));
+                if (node) {
+                    f->exit_uuid = node->uuid64;
+                    f->cfg_gen = active_gen;
+                    f->last = now;
+                } else {
+                    f->used = 0;
+                }
                 proxy_unlock(&g_proxy_flow_lock);
                 return node;
             }
@@ -721,6 +762,7 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
             g_proxy_frags[idx].proto = proto;
             g_proxy_frags[idx].used = 1;
             g_proxy_frags[idx].last = now;
+            g_proxy_frags[idx].cfg_gen = active_gen;
             g_proxy_frags[idx].exit_uuid = node->uuid64;
         }
         proxy_unlock(&g_proxy_flow_lock);
@@ -749,8 +791,19 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
             }
             if (f->src == src_ip && f->dst == dst_ip && f->proto == proto &&
                 f->sport == src_port && f->dport == dst_port) {
-                f->last = now;
-                node = proxy_node_lookup(gnb_core, f->exit_uuid);
+                if (f->cfg_gen == active_gen && proxy_node_available(gnb_core, f->exit_uuid, &node)) {
+                    f->last = now;
+                    proxy_unlock(&g_proxy_flow_lock);
+                    return node;
+                }
+                node = gnb_proxy_pick_exit(gnb_core, ntohl(dst_ip));
+                if (node) {
+                    f->exit_uuid = node->uuid64;
+                    f->cfg_gen = active_gen;
+                    f->last = now;
+                } else {
+                    f->used = 0;
+                }
                 proxy_unlock(&g_proxy_flow_lock);
                 return node;
             }
@@ -769,6 +822,7 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
             g_proxy_flows[idx].proto = proto;
             g_proxy_flows[idx].used = 1;
             g_proxy_flows[idx].last = now;
+            g_proxy_flows[idx].cfg_gen = active_gen;
             g_proxy_flows[idx].exit_uuid = node->uuid64;
         }
         proxy_unlock(&g_proxy_flow_lock);
