@@ -2,8 +2,47 @@
 #include "gnb.h"
 #include "gnb_extensions.h"
 #include "gnb_proxy.h"
+#ifdef GNB_NO_UTC
+#include "gnb_utc.h"
+#include "gnb_managed_state.h"
+#else
 #include "gnb_utc_service.h"
+#endif
 
+#ifndef GNB_NO_PROXY
+void gnb_extensions_log_ready(gnb_core_t *core) {
+    gnb_proxy_cfg_load(core, core->conf->conf_dir);
+}
+#else
+void gnb_extensions_log_ready(gnb_core_t *core) { (void)core; }
+void gnb_proxy_cfg_reload_if_changed(gnb_core_t *core) { (void)core; }
+gnb_proxy_cfg_t *gnb_proxy_cfg_active(void) { return NULL; }
+int gnb_proxy_enabled(void) { return 0; }
+int gnb_proxy_is_client(void) { return 0; }
+int gnb_proxy_ingress_open(void) { return 0; }
+gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *core, uint32_t src, uint32_t dst,
+                                uint8_t proto, uint16_t sport, uint16_t dport,
+                                uint16_t id, int fragment) {
+    (void)core; (void)src; (void)dst; (void)proto;
+    (void)sport; (void)dport; (void)id; (void)fragment;
+    return NULL;
+}
+#endif
+
+int gnb_extensions_allow_relay(gnb_core_t *core, uint64_t peer) {
+#ifdef GNB_ANDROID_BUILD
+    /* Mobile NAT can suppress direct PONG. Only native paths may fall back. */
+    if (!core || gnb_utc_action(core, peer) != GNB_UTC_NATIVE) return 0;
+    return core->select_fwd_node ||
+           (core->fwdu0_address_ring.address_list && core->fwdu0_address_ring.address_list->num);
+#else
+    (void)core;
+    (void)peer;
+    return 0;
+#endif
+}
+
+#ifndef GNB_NO_UTC
 void gnb_extensions_require_managed(void) {
     gnb_utc_require_managed();
 }
@@ -21,10 +60,6 @@ int gnb_extensions_attach(gnb_core_t *core, gnb_conf_t *conf) {
     return gnb_utc_attach(core, conf);
 }
 
-void gnb_extensions_log_ready(gnb_core_t *core) {
-    gnb_proxy_cfg_load(core, core->conf->conf_dir);
-}
-
 void gnb_extensions_nodes_ready(gnb_core_t *core) {
     if (core->utc_policy)
         gnb_utc_bind_nodes(core->utc_policy, core->ctl_block->node_zone);
@@ -36,19 +71,6 @@ void gnb_extensions_tick(gnb_core_t *core) {
 
 void gnb_extensions_detach(gnb_core_t *core, int restarting) {
     gnb_utc_detach(core, restarting);
-}
-
-int gnb_extensions_allow_relay(gnb_core_t *core, uint64_t peer) {
-#ifdef GNB_ANDROID_BUILD
-    /* Mobile NAT can suppress direct PONG. Only native paths may fall back. */
-    if (!core || gnb_utc_action(core, peer) != GNB_UTC_NATIVE) return 0;
-    return core->select_fwd_node ||
-           (core->fwdu0_address_ring.address_list && core->fwdu0_address_ring.address_list->num);
-#else
-    (void)core;
-    (void)peer;
-    return 0;
-#endif
 }
 
 int gnb_extensions_utc_startup(gnb_core_t *core, int require_export,
@@ -76,3 +98,58 @@ int gnb_extensions_utc_usage(gnb_core_t *core, uint64_t *tx, uint64_t *rx) {
     pthread_mutex_unlock(&table->lock);
     return 0;
 }
+#else
+static int managed_required;
+void gnb_extensions_require_managed(void) { managed_required = 1; }
+int gnb_extensions_allow_public_index(void) { return !managed_required; }
+
+int gnb_extensions_attach(gnb_core_t *core, gnb_conf_t *conf) {
+    if (!core || !conf || core->utc_policy || core->utc_service) return -1;
+    if (managed_required || conf->utc_state_dir[0] ||
+        (conf->conf_dir[0] && gnb_managed_state_present(conf->conf_dir) != 0)) {
+        fprintf(stderr, "UTC UNSUPPORTED: managed state requires a capable driver\n");
+        return -1;
+    }
+    return 0;
+}
+
+void gnb_extensions_nodes_ready(gnb_core_t *core) { (void)core; }
+void gnb_extensions_tick(gnb_core_t *core) { (void)core; }
+void gnb_extensions_detach(gnb_core_t *core, int restarting) {
+    (void)core; (void)restarting;
+}
+int gnb_extensions_utc_startup(gnb_core_t *core, int required, gnb_utc_startup_t *out) {
+    (void)core; (void)required; (void)out;
+    return -1;
+}
+int gnb_extensions_utc_usage(gnb_core_t *core, uint64_t *tx, uint64_t *rx) {
+    (void)core; (void)tx; (void)rx;
+    return -1;
+}
+
+int gnb_utc_managed_peer(gnb_utc_table_t *table, uint64_t peer) {
+    (void)peer;
+    return table != NULL;
+}
+gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {
+    (void)peer;
+    if (!core || core->utc_policy || managed_required) return GNB_UTC_BLOCK;
+    return GNB_UTC_NATIVE;
+}
+int gnb_extensions_restore_path(gnb_core_t *core, uint64_t peer) {
+    return gnb_utc_action(core, peer) == GNB_UTC_NATIVE;
+}
+int gnb_utc_send(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
+    return !peer || !bytes || !size || gnb_utc_action(core, peer) != GNB_UTC_NATIVE;
+}
+gnb_utc_action_t gnb_utc_receive_path(gnb_core_t *core, uint64_t peer,
+                                      const gnb_sockaddress_t *source, uint64_t size) {
+    (void)size;
+    if (!source) return GNB_UTC_BLOCK;
+    return gnb_utc_action(core, peer);
+}
+int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
+                          const gnb_sockaddress_t *source, uint64_t size) {
+    return gnb_utc_receive_path(core, peer, source, size) != GNB_UTC_BLOCK;
+}
+#endif

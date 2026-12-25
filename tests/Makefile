@@ -8,7 +8,7 @@ endif
 PRODUCT_FLAGS := $(GNB_HEADER_FLAGS) -I../mynet/utc -I../mynet/proxy -I../mynet/integration
 OUT := ../build/tests
 UTC_SRCS := ../mynet/utc/gnb_utc.c ../mynet/utc/gnb_utc_service.c ../mynet/utc/gnb_utc_hub.c ../mynet/utc/gnb_utc_hub_exec.c ../libs/ed25519/sha512.c
-UTC_HDRS := ../mynet/utc/gnb_utc.h ../mynet/utc/gnb_utc_service.h ../mynet/utc/gnb_utc_hub.h ../mynet/utc/gnb_utc_hub_exec.h \
+UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../mynet/utc/gnb_utc_service.h ../mynet/utc/gnb_utc_hub.h ../mynet/utc/gnb_utc_hub_exec.h \
 	../src/gnb.h ../src/gnb_index_frame_type.h ../src/gnb_pingpong_frame_type.h \
 	../src/gnb_route_frame.h ../src/gnb_uf_node_frame_type.h ../src/gnb_ur1_frame_type.h \
 	../libs/ed25519/sha512.h Makefile
@@ -105,3 +105,7 @@ PROXY_CURRENT := $(PROXY_FIXTURE)/test_proxy_conf.c $(PROXY_FIXTURE)/stubs.c \
 $(OUT)/test_proxy_current: $(PROXY_CURRENT) $(FORWARD_HDRS) | $(OUT)
 	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) \
 		-ffunction-sections -fdata-sections $(PROXY_CURRENT) -pthread $(FORWARD_LD) -o $@
+
+.PHONY: check-extension-matrix
+check-extension-matrix:
+	sh check_extension_matrix.sh

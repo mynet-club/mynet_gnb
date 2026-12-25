@@ -27,6 +27,14 @@
 - `consume_read` 可以原地改包。返回非零表示已接收处理，此时驱动立即返回 poll，避免等待下一包而耽误停止。异步任务自行复制所需字节。
 - `rewrite_write` 只可在给定容量内生成等长副本，返回非零时由驱动发送副本。回调不能留存临时缓冲区地址。未注册报文回调时按原始内容收发。
 
+## 独立编译与组合验证
+
+Make 默认启用两项。以 macOS 为例，执行 `make -f Makefile.Darwin WITH_PROXY=1 WITH_UTC=0 gnb` 仅启用 Proxy。两个开关各取 0 或 1，切换组合后直接重编即可。Android 的 `gnb_core` CMake 目标使用同名选项，取 ON 或 OFF。宿主另有功能要求时仍需满足宿主契约。
+
+关闭扩展后保留接口头文件，接入层提供核心所需的最小实现。关闭 Proxy 时忽略 proxy.conf，禁止代理准入和出口选择。关闭 UTC 时普通节点走原生路径。显式要求受管、指定 UTC 状态目录、发现受管标记或检查标记出错时，拒绝创建节点。该检查只在启动时执行。
+
+在 macOS 或 Linux 执行 `make -C tests check-extension-matrix`。脚本在临时副本里连续构建双关、仅 Proxy、仅 UTC 和默认双开，检查链接清单、版本声明、配置加载、出口选择、UTC 路径判定和受管启动限制。测试进程复用产品对象文件，无需账号、TUN 或外部节点。涉及扩展清单或上游接入点变更时，连同下方回归一起执行。
+
 ## 回归
 
 在 GNB 仓库执行 `make upstream-verify`。平台测试不添加业务模块头文件或链接业务库，使用本地管道和 socket pair。接入层测试使用真实 UTC 策略表及模拟的配置加载。Android 仓库的 `make test-smart-dns` 在 Linux 上使用模拟解析器验证重连。最后构建 ARM64 调试版并校验 16 KB 对齐。设备上的 VpnService 授权、真实网络切换和进程重启另行验证。

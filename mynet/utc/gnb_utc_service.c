@@ -5,6 +5,7 @@
  * protocol: checksummed intent + three full-state replicas, durable before activate.
  * Windows activation deliberately fails until equivalent durable I/O exists. */
 #include "gnb_utc_service.h"
+#include "../integration/gnb_managed_state.h"
 #include "gnb_utc_hub.h"
 #include "gnb_utc_hub_exec.h"
 #include "ed25519/sha512.h"
@@ -27,22 +28,7 @@
 
 
 int gnb_utc_service_has_state(const char *directory) {
-    const char *names[] = {"utc.conf", "utc.managed", "utc.state.0", "utc.state.1", "utc.state.2"};
-    size_t i; char file[GNB_UTC_PATH_MAX]; int n;
-    if (!directory) return -1;
-    for (i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
-        n = snprintf(file, sizeof(file), "%s/%s", directory, names[i]);
-        if (n < 0 || n >= (int)sizeof(file)) return -1;
-#ifdef _WIN32
-        if (GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return 1;
-        if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) return -1;
-#else
-        struct stat st;
-        if (!lstat(file, &st)) return 1;
-        if (errno != ENOENT) return -1;
-#endif
-    }
-    return 0;
+    return gnb_managed_state_present(directory);
 }
 static uint64_t ticks(void) {
 #ifdef _WIN32

@@ -476,11 +476,14 @@ void show_description() {
     }
     printf("\n");
     printf("%s\n", GNB_BUILD_STRING);
-#ifdef __UNIX_LIKE_OS__
-    printf("Features: proxy utc-conf utc-conf-v1 utc-state-dir-v1\n");
-#else
-    printf("Features: proxy\n");
+    printf("Features:");
+#ifndef GNB_NO_PROXY
+    printf(" proxy");
 #endif
+#if defined(__UNIX_LIKE_OS__) && !defined(GNB_NO_UTC)
+    printf(" utc-conf utc-conf-v1 utc-state-dir-v1");
+#endif
+    printf("\n");
 }
 
 static void exec_loop_script(gnb_core_t *gnb_core, const char *script_file_name) {
