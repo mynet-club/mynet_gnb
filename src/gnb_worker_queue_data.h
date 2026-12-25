@@ -27,7 +27,7 @@ typedef struct _gnb_sockaddress_t gnb_sockaddress_t;
 typedef struct _gnb_node_worker_in_data_t {
     gnb_sockaddress_t  node_addr_st;
     uint8_t            socket_idx;
-    gnb_payload16_t    payload_st;
+    gnb_payload16_t    payload_st __attribute__((aligned(8)));
 } gnb_worker_in_data_t;
 
 typedef struct _gnb_worker_queue_data_t {

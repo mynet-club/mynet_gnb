@@ -111,6 +111,7 @@ void gnb_pf_status_strings_init() {
     gnb_pf_status_strings[GNB_PF_INET_FORWARD_ERROR]   = "INET_FORWARD_ERROR";
     gnb_pf_status_strings[GNB_PF_INET_FORWARD_DROP]    = "INET_FORWARD_DROP";
     gnb_pf_status_strings[GNB_PF_INET_FORWARD_NEXT]    = "INET_FORWARD_NEXT";
+    gnb_pf_status_strings[GNB_PF_INET_FORWARD_FINISH]  = "INET_FORWARD_FINISH";
     gnb_pf_status_strings[GNB_PF_INET_FORWARD_TO_TUN]  = "INET_FORWARD_TO_TUN";
     gnb_pf_status_strings[GNB_PF_INET_FORWARD_TO_INET] = "INET_FORWARD_TO_INET";
 }
@@ -378,7 +379,7 @@ void gnb_pf_tun(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, gnb_payload16_t *p
     if ( GNB_UNIFIED_FORWARDING_SUPER == gnb_core->conf->unified_forwarding || GNB_UNIFIED_FORWARDING_HYPER == gnb_core->conf->unified_forwarding ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "Unified Forwarding Multi-Path src=%llu dst=%llu\n", pf_ctx_st.src_uuid64, pf_ctx_st.dst_uuid64);
         ret = gnb_unified_forwarding_with_multi_path_tun(gnb_core, &pf_ctx_st);
-        if ( 0 == ret ) {
+        if ( ret > 0 ) {
             pf_ctx_st.unified_forwarding = 1;
         } else {
             pf_ctx_st.unified_forwarding = 0;
@@ -446,7 +447,13 @@ pf_tun_fwd:
     }
 
 pf_tun_finish:
-    if ( 0 == pf_ctx_st.unified_forwarding && NULL != pf_ctx_st.dst_node && NULL == pf_ctx_st.fwd_node && 1 == pf_ctx_st.universal_udp4_relay ) {
+    /* unified_forwarding 与 UR0 强解耦：
+     * 只要启用了 unified_forwarding（非 OFF），即不走 UR0，避免两套转发机制互相干扰；
+     * 如需使用 UR0，请在配置中设置 unified-forwarding off。 */
+    if ( GNB_UNIFIED_FORWARDING_OFF == gnb_core->conf->unified_forwarding
+         && NULL != pf_ctx_st.dst_node
+         && NULL == pf_ctx_st.fwd_node
+         && 1 == pf_ctx_st.universal_udp4_relay ) {
         gnb_path_lock(gnb_core->utc_policy);
         gnb_send_ur0_frame(gnb_core, pf_ctx_st.dst_node, pf_ctx_st.fwd_payload);
         gnb_path_unlock(gnb_core->utc_policy);
@@ -490,15 +497,15 @@ void gnb_pf_inet(gnb_core_t *gnb_core, gnb_pf_core_t *pf_core, gnb_payload16_t *
     if ( 1 == gnb_core->conf->if_dump ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "----- GNB PF INET BEGIN -----\n");
     }
-    if ( GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED == payload->sub_type ) {
-        //如果 ip分组 不是转发到本节点，就转发到目的节点
+    // 使用 else if 互斥，防止同时置位两个标志位的畸形报文被连续剥离两次 32 字节脚部
+    if ( GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED & payload->sub_type ) {
+        // 如果 ip 分组不是转发到本节点，就转发到目的节点
         ret = gnb_unified_forwarding_inet(gnb_core, payload, source_node_addr);
         if ( UNIFIED_FORWARDING_TO_TUN != ret ) {
             goto pf_inet_finish;
         }
-    }
-    if ( GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED_MULTI_PATH == payload->sub_type ) {
-        //如果 ip分组 不是转发到本节点，就转发到目的节点
+    } else if ( GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED_MULTI_PATH & payload->sub_type ) {
+        // 如果 ip 分组不是转发到本节点，就转发到目的节点
         ret = gnb_unified_forwarding_multi_path_inet(gnb_core, payload, source_node_addr);
         if ( UNIFIED_FORWARDING_TO_TUN != ret ) {
             goto pf_inet_finish;

@@ -59,8 +59,8 @@ extern gnb_tun_drv_t gnb_tun_drv_linux;
 #endif
 
 #if defined(_WIN32)
-extern gnb_tun_drv_t gnb_tun_drv_win32;
 extern gnb_tun_drv_t gnb_tun_drv_wintun;
+HANDLE gnb_wintun_get_read_event(gnb_core_t *gnb_core);
 #endif
 
 #endif

@@ -56,7 +56,6 @@
 		D4C3E80A2D5B9BDC009D3F1B /* gnb_drv_wintun.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E7762D5B9BDC009D3F1B /* gnb_drv_wintun.c */; };
 		D4C3E80C2D5B9BDC009D3F1B /* gnb_fixed_pool.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E7A62D5B9BDC009D3F1B /* gnb_fixed_pool.c */; };
 		D4C3E80D2D5B9BDC009D3F1B /* gnb_es_dump.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E76B2D5B9BDC009D3F1B /* gnb_es_dump.c */; };
-		D4C3E80E2D5B9BDC009D3F1B /* gnb_drv_win32.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E7752D5B9BDC009D3F1B /* gnb_drv_win32.c */; };
 		D4C3E80F2D5B9BDC009D3F1B /* gnb_index_service_worker.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E7AA2D5B9BDC009D3F1B /* gnb_index_service_worker.c */; };
 		D4C3E8102D5B9BDC009D3F1B /* gnb_pf_crypto_arc4.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E77D2D5B9BDC009D3F1B /* gnb_pf_crypto_arc4.c */; };
 		D4C3E8112D5B9BDC009D3F1B /* seed.c in Sources */ = {isa = PBXBuildFile; fileRef = D4C3E6FD2D5B9BDC009D3F1B /* seed.c */; };
@@ -169,7 +168,6 @@
 		D4C3E70B2D5B9BDC009D3F1B /* wingettimeofday.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = wingettimeofday.h; sourceTree = "<group>"; };
 		D4C3E70C2D5B9BDC009D3F1B /* wingettimeofday.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = wingettimeofday.c; sourceTree = "<group>"; };
 		D4C3E7332D5B9BDC009D3F1B /* network_protocol.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = network_protocol.h; sourceTree = "<group>"; };
-		D4C3E7352D5B9BDC009D3F1B /* tap-windows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "tap-windows.h"; sourceTree = "<group>"; };
 		D4C3E7372D5B9BDC009D3F1B /* wintun.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = wintun.h; sourceTree = "<group>"; };
 		D4C3E7392D5B9BDC009D3F1B /* adler32.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = adler32.c; sourceTree = "<group>"; };
 		D4C3E73A2D5B9BDC009D3F1B /* deflate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = deflate.h; sourceTree = "<group>"; };
@@ -219,7 +217,6 @@
 		D4C3E76F2D5B9BDC009D3F1B /* gnb_es_upnp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = gnb_es_upnp.c; sourceTree = "<group>"; };
 		D4C3E7712D5B9BDC009D3F1B /* gnb_drv_freebsd.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = gnb_drv_freebsd.c; sourceTree = "<group>"; };
 		D4C3E7732D5B9BDC009D3F1B /* gnb_drv_linux.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = gnb_drv_linux.c; sourceTree = "<group>"; };
-		D4C3E7752D5B9BDC009D3F1B /* gnb_drv_win32.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = gnb_drv_win32.c; sourceTree = "<group>"; };
 		D4C3E7762D5B9BDC009D3F1B /* gnb_drv_wintun.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = gnb_drv_wintun.c; sourceTree = "<group>"; };
 		D4C3E7772D5B9BDC009D3F1B /* gnb_res.rc */ = {isa = PBXFileReference; lastKnownFileType = text; path = gnb_res.rc; sourceTree = "<group>"; };
 		D4C3E7782D5B9BDC009D3F1B /* gnb.exe.manifest */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = gnb.exe.manifest; sourceTree = "<group>"; };
@@ -507,14 +504,6 @@
 			path = protocol;
 			sourceTree = "<group>";
 		};
-		D4C3E7362D5B9BDC009D3F1B /* tap-windows */ = {
-			isa = PBXGroup;
-			children = (
-				D4C3E7352D5B9BDC009D3F1B /* tap-windows.h */,
-			);
-			path = "tap-windows";
-			sourceTree = "<group>";
-		};
 		D4C3E7382D5B9BDC009D3F1B /* wintun */ = {
 			isa = PBXGroup;
 			children = (
@@ -556,7 +545,6 @@
 				D4C3E70D2D5B9BDC009D3F1B /* libnatpmp */,
 				D4C3E7322D5B9BDC009D3F1B /* miniupnpc */,
 				D4C3E7342D5B9BDC009D3F1B /* protocol */,
-				D4C3E7362D5B9BDC009D3F1B /* tap-windows */,
 				D4C3E7382D5B9BDC009D3F1B /* wintun */,
 				D4C3E74B2D5B9BDC009D3F1B /* zlib */,
 				D4C3E74C2D5B9BDC009D3F1B /* README.md */,
@@ -663,7 +651,6 @@
 		D4C3E77A2D5B9BDC009D3F1B /* mingw */ = {
 			isa = PBXGroup;
 			children = (
-				D4C3E7752D5B9BDC009D3F1B /* gnb_drv_win32.c */,
 				D4C3E7762D5B9BDC009D3F1B /* gnb_drv_wintun.c */,
 				D4C3E7772D5B9BDC009D3F1B /* gnb_res.rc */,
 				D4C3E7782D5B9BDC009D3F1B /* gnb.exe.manifest */,
@@ -908,7 +895,6 @@
 				D4C3E80A2D5B9BDC009D3F1B /* gnb_drv_wintun.c in Sources */,
 				D4C3E80C2D5B9BDC009D3F1B /* gnb_fixed_pool.c in Sources */,
 				D4C3E80D2D5B9BDC009D3F1B /* gnb_es_dump.c in Sources */,
-				D4C3E80E2D5B9BDC009D3F1B /* gnb_drv_win32.c in Sources */,
 				D4C3E80F2D5B9BDC009D3F1B /* gnb_index_service_worker.c in Sources */,
 				D4C3E8102D5B9BDC009D3F1B /* gnb_pf_crypto_arc4.c in Sources */,
 				D4C3E8112D5B9BDC009D3F1B /* seed.c in Sources */,

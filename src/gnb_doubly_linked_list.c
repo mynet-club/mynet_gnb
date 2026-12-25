@@ -112,7 +112,8 @@ gnb_doubly_linked_list_node_t* gnb_doubly_linked_list_pop_tail(gnb_doubly_linked
 }
 
 int gnb_doubly_linked_list_move_head(gnb_doubly_linked_list_t *doubly_linked_list, gnb_doubly_linked_list_node_t *dl_node) {
-    if ( 1==doubly_linked_list->num || 2==doubly_linked_list->num ) {
+    /* 空表/单节点无需移动；GNB 仅用于大容量 LRU，2 节点时暂未触发淘汰，有意跳过移动 */
+    if ( 0 == doubly_linked_list->num || 1 == doubly_linked_list->num || 2 == doubly_linked_list->num ) {
         return 0;
     }
     gnb_doubly_linked_list_node_t *pre_node = dl_node->pre;

@@ -185,13 +185,40 @@ static void check_sources(void) {
     assert(gnb_utc_action(&core, 7) == GNB_UTC_NATIVE);
     incoming(0, EXPORT, 43, 0);
     incoming(1, EXPORT, 43, 0);
+    /* A native relay must have a verified IP. Rejected input must not
+     * reserve the sequence. Never send to the synthetic mismatched IP. */
+    struct in_addr saved_ip = via.udp_sockaddr4.sin_addr;
+    via.udp_sockaddr4.sin_addr.s_addr = htonl(0x7f000002);
+    incoming(0, RELAY, 43, 0);
+    incoming(1, RELAY, 43, 0);
+    via.udp_sockaddr4.sin_addr = saved_ip;
+    via.udp_addr_status = 0;
+    incoming(1, RELAY, 43, 0);
+    via.udp_addr_status = GNB_NODE_STATUS_IPV4_PONG;
+    incoming(0, RELAY, 43, 1);
     incoming(1, RELAY, 43, 1);
     paths(DIRECT);
     puts("PASS UF source binding, duplicate, block, generation recovery, late export");
 }
 
+/* Check the native lookup that precedes Proxy selection. */
+static void check_cidr(void) {
+    gnb_temp_cidr_table_stack_t temp = {0};
+    temp.list.size = GNB_CIDR_MAX_PREFIX_LEN + 1;
+    core.ipv4_node_map = gnb_hash32_create(core.heap, 32);
+    assert(core.ipv4_node_map);
+    gnb_add_temp_cidr_routenode_ring(&core, &temp.list, 25, inet_addr("10.0.1.128"), &via);
+    gnb_add_temp_cidr_routenode_ring(&core, &temp.list, 8, inet_addr("10.0.0.0"), &dst);
+    gnb_commit_cidr_route_table_list(&core, &temp.list);
+    assert(gnb_select_route4_node(&core, inet_addr("10.0.1.127")) == &dst);
+    assert(gnb_select_route4_node(&core, inet_addr("10.0.1.128")) == &via);
+    assert(!gnb_select_route4_node(&core, inet_addr("192.0.2.1")));
+    puts("PASS native CIDR longest prefix and route miss");
+}
+
 int main(void) {
     setup();
+    check_cidr();
     paths(DIRECT);
     core.utc_policy = &table;
     paths(DIRECT);

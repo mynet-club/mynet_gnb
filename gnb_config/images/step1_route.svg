@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 536" width="840" height="536">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'JetBrains Mono', 'Menlo', 'Consolas', 'PingFang SC', 'Microsoft YaHei', monospace; }
+      .title-text { font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .sub-text { font-size: 14px; font-weight: 600; fill: #1e293b; }
+      .lbl-text { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .field-text { font-size: 13px; fill: #0f172a; }
+      .field-focus-text { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .body-text { font-size: 12.5px; fill: #1e293b; }
+      .muted-text { font-size: 11.5px; fill: #64748b; }
+      .btn-text { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+      .badge-text { font-size: 11px; fill: #64748b; }
+    </style>
+  </defs>
+
+  <!-- Outer Terminal Window Frame -->
+  <rect x="1" y="1" width="838" height="534" rx="8" fill="#fafafa" stroke="#cbd5e1" stroke-width="1.5"/>
+  <path d="M 1 36 L 839 36" stroke="#cbd5e1" stroke-width="1"/>
+  <circle cx="22" cy="18" r="5" fill="none" stroke="#94a3b8" stroke-width="1.5"/>
+  <circle cx="40" cy="18" r="5" fill="none" stroke="#94a3b8" stroke-width="1.5"/>
+  <circle cx="58" cy="18" r="5" fill="none" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="420" y="22" text-anchor="middle" class="mono muted-text">gnb_config.sh — Step 1: route.conf</text>
+  <text x="820" y="22" text-anchor="end" class="mono badge-text">80 × 24 Wireframe</text>
+
+  <!-- 80x24 Centered Workspace -->
+  <rect x="20" y="36" width="800" height="480" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <rect x="20" y="36" width="800" height="40" fill="#f1f5f9" stroke="#334155" stroke-width="1.5"/>
+  <text x="420" y="63" text-anchor="middle" class="mono title-text">OpenGNB Config</text>
+
+  <rect x="20" y="76" width="800" height="40" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+  <text x="40" y="101" class="mono sub-text">Step 1: route.conf</text>
+  <line x1="20" y1="116" x2="820" y2="116" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Top-Right System Tiles -->
+  <rect x="520" y="120" width="140" height="22" rx="2" fill="#f8fafc" stroke="#64748b" stroke-width="1"/>
+  <text x="590" y="135" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">M</tspan> 鼠标:开</text>
+
+  <rect x="680" y="120" width="120" height="22" rx="2" fill="#f8fafc" stroke="#64748b" stroke-width="1"/>
+  <text x="740" y="135" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">L</tspan> 语言</text>
+
+  <!-- Field 1 (Row 6, label col=8, field col=34 w=6) - SELECTED -->
+  <text x="100" y="176" class="mono lbl-text">规划节点数量 (2-254):</text>
+  <rect x="360" y="158" width="60" height="24" rx="2" fill="#e2e8f0" stroke="#0f172a" stroke-width="1.5"/>
+  <text x="368" y="175" class="mono field-focus-text">3</text>
+  <text x="434" y="174" class="mono badge-text">&lt;-- 焦点选中态 (按 Enter 进入编辑)</text>
+
+  <!-- Field 2 (Row 10, label col=8, field col=34 w=16) -->
+  <text x="100" y="256" class="mono lbl-text">虚拟私网网段:</text>
+  <rect x="360" y="238" width="160" height="24" rx="2" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3,2"/>
+  <line x1="360" y1="262" x2="520" y2="262" stroke="#475569" stroke-width="1.5"/>
+  <text x="368" y="255" class="mono field-text">10.1.0</text>
+
+  <!-- Field 3 (Row 14, label col=8, field col=34 w=16) -->
+  <text x="100" y="336" class="mono lbl-text">子网掩码 (A/B/C类):</text>
+  <rect x="360" y="318" width="160" height="24" rx="2" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3,2"/>
+  <line x1="360" y1="342" x2="520" y2="342" stroke="#475569" stroke-width="1.5"/>
+  <text x="368" y="335" class="mono field-text">255.255.255.0</text>
+
+  <!-- Row 19: Dynamic Context Info -->
+  <rect x="40" y="414" width="760" height="22" rx="2" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="54" y="429" class="mono body-text">提示: 建议小规模网络配置 2-5 个节点，节点 ID 自动规划为 1001, 1002, 1003...</text>
+
+  <!-- Row 20: Permanent Navigation Hint -->
+  <text x="54" y="451" class="mono muted-text">Tab/方向键:换项  Enter:执行  Esc:脱焦  (支持鼠标)</text>
+
+  <!-- Row 21: Horizontal Divider -->
+  <line x1="40" y1="462" x2="800" y2="462" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Row 22: Bottom Action Buttons (col=7, 25, 43, 61, w=12) -->
+  <rect x="90" y="476" width="120" height="24" rx="2" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+  <text x="150" y="492" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">B</tspan> 返回</text>
+
+  <rect x="270" y="476" width="120" height="24" rx="2" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+  <text x="330" y="492" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">V</tspan> vi编辑</text>
+
+  <rect x="450" y="476" width="120" height="24" rx="2" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+  <text x="510" y="492" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">N</tspan> 下一步</text>
+
+  <rect x="630" y="476" width="120" height="24" rx="2" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+  <text x="690" y="492" text-anchor="middle" class="mono btn-text"><tspan text-decoration="underline">Q</tspan> 退出</text>
+</svg>

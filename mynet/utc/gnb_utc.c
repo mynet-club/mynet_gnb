@@ -417,16 +417,21 @@ int gnb_utc_receive(gnb_core_t *core, uint64_t peer,
 
 int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
                           const gnb_sockaddress_t *source, uint64_t size) {
+    return gnb_utc_receive_path(core, peer, source, size) != GNB_UTC_BLOCK;
+}
+
+gnb_utc_action_t gnb_utc_receive_path(gnb_core_t *core, uint64_t peer,
+                                      const gnb_sockaddress_t *source, uint64_t size) {
     gnb_utc_endpoint_t endpoint;
     gnb_utc_endpoint_t incoming;
     uint64_t tick;
-    if (!core || !source) return 0;
-    if (!core->utc_policy) return 1;
+    if (!core || !source) return GNB_UTC_BLOCK;
+    if (!core->utc_policy) return GNB_UTC_NATIVE;
 #ifdef _WIN32
     tick = GetTickCount64() / 1000;
 #else
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return GNB_UTC_BLOCK;
     tick = (uint64_t)ts.tv_sec;
 #endif
     memset(&incoming, 0, sizeof(incoming));
@@ -437,10 +442,14 @@ int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
         incoming.family = 6; incoming.port = ntohs(source->addr.in6.sin6_port);
         incoming.scope_id = source->addr.in6.sin6_scope_id;
         memcpy(incoming.address, &source->addr.in6.sin6_addr, 16);
-    } else return count_rx(core, peer, 0, 0);
+    } else {
+        count_rx(core, peer, 0, 0);
+        return GNB_UTC_BLOCK;
+    }
     gnb_utc_action_t action = route_for_source(core->utc_policy, peer, time(NULL), tick,
                                                &endpoint, &incoming);
-    return count_rx(core, peer, action == GNB_UTC_FORWARD ? size : 0, action != GNB_UTC_BLOCK);
+    count_rx(core, peer, action == GNB_UTC_FORWARD ? size : 0, action != GNB_UTC_BLOCK);
+    return action;
 }
 
 gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {

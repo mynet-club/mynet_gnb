@@ -269,7 +269,8 @@ handle_relay:
     ret = GNB_PF_NEXT;
     if ( GNB_NODE_RELAY_BALANCE & pf_ctx->dst_node->node_relay_mode ) {
         pf_ctx->dst_node->selected_route_node++;
-        if ( 0 == pf_ctx->dst_node->route_node[pf_ctx->dst_node->selected_route_node][0] ) {
+        if ( pf_ctx->dst_node->selected_route_node >= GNB_MAX_NODE_ROUTE ||
+             0 == pf_ctx->dst_node->route_node[pf_ctx->dst_node->selected_route_node][0] ) {
             pf_ctx->dst_node->selected_route_node = 0;
         }
     }
@@ -334,7 +335,7 @@ static int pf_inet_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf
         goto finish;
     }
     if ( (GNB_PAYLOAD_SUB_TYPE_IPFRAME_RELAY & pf_ctx->fwd_payload->sub_type) &&
-        ( 0 == route_frame_head->ttl || route_frame_head->ttl > GNB_MAX_NODE_RELAY || payload_data_size < (MIN_ROUTE_FRAME_SIZE+route_frame_head->ttl * sizeof(gnb_uuid_t)) ) ) {
+         ( 0 == route_frame_head->ttl || route_frame_head->ttl > GNB_MAX_NODE_RELAY || payload_data_size < (MIN_ROUTE_FRAME_SIZE+route_frame_head->ttl * sizeof(gnb_uuid_t)) ) ) {
         ret = GNB_PF_DROP;
         goto finish;
     }

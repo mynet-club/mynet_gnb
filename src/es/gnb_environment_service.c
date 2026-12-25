@@ -68,7 +68,7 @@ gnb_es_ctx* gnb_es_ctx_create(gnb_heap_t *heap, int is_service, char *ctl_block_
     ctl_block->mmap_block = (gnb_mmap_block_t *)gnb_heap_alloc(heap, sizeof(gnb_mmap_block_t));
     if ( 0 == is_service ) {
         r = gnb_get_ctl_block(ctl_block, ctl_block_file, 1);
-        if ( 0 != r ) {
+        if ( 0 == r ) {
             goto gnb_map_init_success;
         } else {
             return NULL;
@@ -105,7 +105,7 @@ gnb_map_init_success:
     es_ctx->uuid_node_map = gnb_hash32_create(es_ctx->heap,1024);
     node_num = es_ctx->ctl_block->node_zone->node_num;
     if ( 0 == node_num ) {
-        goto finish;
+        return NULL;
     }
     int i;
     for ( i=0; i<node_num; i++ ) {

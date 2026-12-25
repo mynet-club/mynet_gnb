@@ -89,25 +89,32 @@ char *gnb_bin2hex(void *bin, size_t bin_size, char *hex_string) {
 }
 
 void *gnb_hex2bin(char *hex_string, void *bin, size_t bin_size) {
-    char *p = (char *)bin;
+    unsigned char ch;
+    unsigned char cl;
     int h;
     int l;
-    int i;
+    size_t i;
+    if ( NULL == hex_string || NULL == bin ) {
+        return NULL;
+    }
     for ( i = 0; i < bin_size; i++ ) {
-        if ( !isxdigit(hex_string[i * 2]) || !isxdigit(hex_string[i * 2 + 1]) ) {
+        /* 强转为 unsigned char，避免有符号 char (0x80..0xFE) 传入 ctype 函数发生负值符号扩展导致查表越界 */
+        ch = (unsigned char)hex_string[i * 2];
+        cl = (unsigned char)hex_string[i * 2 + 1];
+        if ( !isxdigit(ch) || !isxdigit(cl) ) {
             return NULL;
         }
-        if ( isdigit( hex_string[i * 2] ) ) {
-            h = hex_string[i * 2] - '0';
+        if ( isdigit(ch) ) {
+            h = ch - '0';
         } else {
-            h = toupper(hex_string[i * 2]) - 'A' + 10;
+            h = toupper(ch) - 'A' + 10;
         }
-        if ( isdigit( hex_string[i * 2 + 1] ) ) {
-            l = hex_string[i * 2 + 1] - '0';
+        if ( isdigit(cl) ) {
+            l = cl - '0';
         } else {
-            l = toupper(hex_string[i * 2 + 1]) - 'A' + 10;
+            l = toupper(cl) - 'A' + 10;
         }
-        ((char *)bin)[i] = h*16 + l;
+        ((unsigned char *)bin)[i] = (unsigned char)(h * 16 + l);
     }
     return bin;
 }

@@ -108,6 +108,9 @@ struct _gnb_sockaddress_t;
 int gnb_utc_send(struct _gnb_core_t *core, uint64_t peer, const void *bytes, size_t size);
 gnb_utc_action_t gnb_utc_action(struct _gnb_core_t *core, uint64_t peer);
 int gnb_utc_receive(struct _gnb_core_t *core, uint64_t peer, const struct _gnb_sockaddress_t *source);
+/* Source validation and the path it accepted must use one policy snapshot. */
+gnb_utc_action_t gnb_utc_receive_path(struct _gnb_core_t *core, uint64_t peer,
+                                      const struct _gnb_sockaddress_t *source, uint64_t size);
 /* Same, accounting `size` accepted payload bytes for the peer. The legacy
  * wrapper above counts presence only and keeps its historical signature. */
 int gnb_utc_receive_sized(struct _gnb_core_t *core, uint64_t peer,

@@ -21,11 +21,22 @@
 #include "gnb_doubly_linked_list.h"
 
 static gnb_lru32_node_t *gnb_lru32_node_fixed_pool_pop(gnb_lru32_t *lru) {
-    gnb_lru32_node_t *lru_node = NULL;
-    lru_node = gnb_fixed_pool_pop(lru->lru_node_fixed_pool);
+    gnb_lru32_node_t *lru_node = gnb_fixed_pool_pop(lru->lru_node_fixed_pool);
+    if ( NULL == lru_node ) {
+        return NULL;
+    }
     lru_node->dl_node = gnb_fixed_pool_pop(lru->dl_node_fixed_pool);
-    if (0 != lru->block_size) {
+    if ( NULL == lru_node->dl_node ) {
+        gnb_fixed_pool_push(lru->lru_node_fixed_pool, lru_node);
+        return NULL;
+    }
+    if ( 0 != lru->block_size ) {
         lru_node->udata = gnb_fixed_pool_pop(lru->udata_fixed_pool);
+        if ( NULL == lru_node->udata ) {
+            gnb_fixed_pool_push(lru->dl_node_fixed_pool, lru_node->dl_node);
+            gnb_fixed_pool_push(lru->lru_node_fixed_pool, lru_node);
+            return NULL;
+        }
     }
     return lru_node;
 }
@@ -87,8 +98,7 @@ void* gnb_lru32_put(gnb_lru32_t *lru, unsigned char *key, uint32_t key_len, void
     }
     lru_node->udata = data;
     gnb_doubly_linked_list_add(lru->doubly_linked_list, lru_node->dl_node);
-    gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
-    lru_node->kv = gnb_hash32_get(lru->lru_node_map, key, (uint32_t)key_len);
+    lru_node->kv = gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
     if ( NULL == lru_node->kv ) {
         return pop_udata;
     }
@@ -122,8 +132,7 @@ void gnb_lru32_store(gnb_lru32_t *lru, unsigned char *key, uint32_t key_len, voi
     lru_node->udata = gnb_heap_alloc(lru->heap,size);
     memcpy(lru_node->udata,data,size);
     gnb_doubly_linked_list_add(lru->doubly_linked_list, lru_node->dl_node);
-    gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
-    lru_node->kv = gnb_hash32_get(lru->lru_node_map, key, (uint32_t)key_len);
+    lru_node->kv = gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
     if ( NULL == lru_node->kv ) {
         return;
     }
@@ -152,8 +161,10 @@ void gnb_lru32_fixed_store(gnb_lru32_t *lru, unsigned char *key, uint32_t key_le
     }
     memcpy(lru_node->udata,data,lru->block_size);
     gnb_doubly_linked_list_add(lru->doubly_linked_list, lru_node->dl_node);
-    gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
-    lru_node->kv = gnb_hash32_get(lru->lru_node_map, key, (uint32_t)key_len);
+    lru_node->kv = gnb_hash32_set(lru->lru_node_map, key, (uint32_t)key_len, lru_node, 0);
+    if ( NULL == lru_node->kv ) {
+        return;
+    }
     gnb_doubly_linked_list_node_set(lru_node->dl_node,lru_node);
     lru->size++;
     return;
@@ -227,8 +238,8 @@ void* gnb_lru32_pop_head(gnb_lru32_t *lru) {
     if (NULL!=kv32) {
         gnb_kv32_release(lru->lru_node_map,kv32);
     }
-    gnb_lru32_node_fixed_pool_push(lru, pop_lru_node);
     head_dl_node = gnb_doubly_linked_list_pop_head(lru->doubly_linked_list);
+    gnb_lru32_node_fixed_pool_push(lru, pop_lru_node);
     lru->size--;
     return pop_udata;
 }
@@ -249,8 +260,8 @@ void* gnb_lru32_pop_tail(gnb_lru32_t *lru) {
     if (NULL!=kv32) {
         gnb_kv32_release(lru->lru_node_map,kv32);
     }
-    gnb_lru32_node_fixed_pool_push(lru, pop_lru_node);
     tail_dl_node = gnb_doubly_linked_list_pop_tail(lru->doubly_linked_list);
+    gnb_lru32_node_fixed_pool_push(lru, pop_lru_node);
     lru->size--;
     return pop_udata;
 }

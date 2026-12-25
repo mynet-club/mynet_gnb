@@ -89,24 +89,40 @@ static void set_log_ctl(gnb_ctl_block_t *ctl_block, char *key, char *data) {
         return;
     }
     if ( !memcmp("core.log.file.std", key, sizeof("core.log.file.std")-1) ) {
+        if ( '\0' == ctl_block->conf_zone->conf_st.log_path[0] ) {
+            fprintf(stderr, "log_path is not configured, please set core.log.file.path first\n");
+            return;
+        }
         snprintf(ctl_block->core_zone->log_ctx_st.log_file_name_std, PATH_MAX+NAME_MAX, "%s", data);
         ctl_block->core_zone->log_ctx_st.output_type |= GNB_LOG_OUTPUT_FILE;
         ctl_block->core_zone->log_trigger |= GNB_LOG_TRIGGER_ROTATE;
         return;
     }
     if ( !memcmp("core.log.file.debug", key, sizeof("core.log.file.debug")-1) ) {
+        if ( '\0' == ctl_block->conf_zone->conf_st.log_path[0] ) {
+            fprintf(stderr, "log_path is not configured, please set core.log.file.path first\n");
+            return;
+        }
         snprintf(ctl_block->core_zone->log_ctx_st.log_file_name_debug, PATH_MAX+NAME_MAX, "%s", data);
         ctl_block->core_zone->log_ctx_st.output_type |= GNB_LOG_OUTPUT_FILE;
         ctl_block->core_zone->log_trigger |= GNB_LOG_TRIGGER_ROTATE;
         return;
     }
     if ( !memcmp("core.log.file.error", key, sizeof("core.log.file.error")-1) ) {
+        if ( '\0' == ctl_block->conf_zone->conf_st.log_path[0] ) {
+            fprintf(stderr, "log_path is not configured, please set core.log.file.path first\n");
+            return;
+        }
         snprintf(ctl_block->core_zone->log_ctx_st.log_file_name_error, PATH_MAX+NAME_MAX, "%s", data);
         ctl_block->core_zone->log_ctx_st.output_type |= GNB_LOG_OUTPUT_FILE;
         ctl_block->core_zone->log_trigger |= GNB_LOG_TRIGGER_ROTATE;
         return;
     }
     if ( !memcmp("core.log.file.rotate", key, sizeof("core.log.file.rotate")-1) ) {
+        if ( '\0' == ctl_block->conf_zone->conf_st.log_path[0] ) {
+            fprintf(stderr, "log_path is not configured, please set core.log.file.path first\n");
+            return;
+        }
         ctl_block->core_zone->log_trigger |= GNB_LOG_TRIGGER_ROTATE;
         return;
     }
@@ -122,9 +138,12 @@ static void set_log_ctl(gnb_ctl_block_t *ctl_block, char *key, char *data) {
         if ( 0 == port ) {
             port = 9000;
         }
+        /* 通过 inet_ntop 转为规范化 IPv4 字符串（最长 15 字符），既满足缓冲区上限又统一格式 */
+        char ip[16];
+        inet_ntop(AF_INET, &test_addr, ip, sizeof(ip));
         snprintf(ctl_block->conf_zone->conf_st.log_udp_sockaddress4_string,
                  sizeof(ctl_block->conf_zone->conf_st.log_udp_sockaddress4_string),
-                 "%s:%u", data, port);
+                 "%s:%u", ip, port);
         memcpy(ctl_block->core_zone->log_ctx_st.addr4, &test_addr.s_addr, 4);
         ctl_block->core_zone->log_ctx_st.port4 = htons(port);
         ctl_block->core_zone->log_ctx_st.output_type |= GNB_LOG_OUTPUT_UDP;

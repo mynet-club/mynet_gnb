@@ -51,7 +51,7 @@
 #define DETECT_PORT_RANGE    25
 
 #define GNB_ADDRESS_DETECT_INTERVAL_USEC         5000
-#define GNB_FULL_DETECT_INTERVAL_SEC              367
+#define GNB_FULL_DETECT_INTERVAL_SEC             3600
 
 typedef struct _gnb_conf_t {
     char conf_dir[PATH_MAX];
@@ -140,8 +140,7 @@ typedef struct _gnb_conf_t {
     uint8_t standard_forwarding;
 
     #define GNB_IF_DRV_TYPE_DEFAULT        0x0
-    #define GNB_IF_DRV_TYPE_TAP_WINDOWS    0xA
-    #define GNB_IF_DRV_TYPE_TAP_WINTUN     0xB
+    #define GNB_IF_DRV_TYPE_WINTUN         0xB
     uint8_t if_drv;
 
     uint8_t activate_tun;

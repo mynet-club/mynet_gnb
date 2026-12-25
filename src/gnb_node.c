@@ -41,6 +41,7 @@
 #include "gnb_unified_forwarding.h"
 #include "gnb_binary.h"
 #include "gnb_utc.h"
+#include "crypto/random/gnb_random.h"
 
 gnb_node_t * gnb_node_init(gnb_core_t *gnb_core, gnb_uuid_t uuid64) {
     gnb_node_t *node = &gnb_core->ctl_block->node_zone->node[gnb_core->node_nums];
@@ -71,8 +72,14 @@ gnb_node_t * gnb_node_init(gnb_core_t *gnb_core, gnb_uuid_t uuid64) {
 
     if ( 0 == gnb_core->conf->lite_mode ) {
         if ( gnb_core->conf->local_uuid != uuid64 ) {
-            gnb_load_public_key(gnb_core, uuid64, node->public_key);
-            ed25519_key_exchange(node->shared_secret, node->public_key, gnb_core->ed25519_private_key);
+            if ( 0 != gnb_load_public_key(gnb_core, uuid64, node->public_key) ) {
+                // 对端公钥缺失或非法时不中断其余节点运行，清零公钥并用随机共享密钥隔离以防退化为全零密钥
+                GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "load peer public key error, node=%llu\n", uuid64);
+                memset(node->public_key, 0, 32);
+                gnb_random_data(node->shared_secret, 32);
+            } else {
+                ed25519_key_exchange(node->shared_secret, node->public_key, gnb_core->ed25519_private_key);
+            }
         } else {
             memcpy(node->public_key, gnb_core->ed25519_public_key, 32);
             memset(node->shared_secret, 0, 32);
@@ -128,7 +135,7 @@ void gnb_add_forward_node_ring(gnb_core_t *gnb_core, gnb_uuid_t uuid64) {
         gnb_core->fwd_node_ring.num = GNB_MAX_NODE_RING;
         return;
     }
-    node->type |= GNB_NODE_TYPE_IDX;
+    node->type |= GNB_NODE_TYPE_FWD;
     gnb_core->fwd_node_ring.nodes[gnb_core->fwd_node_ring.num] = node;
     gnb_core->fwd_node_ring.cur_index = gnb_core->fwd_node_ring.num;
     gnb_core->fwd_node_ring.num++;
@@ -154,7 +161,7 @@ void gnb_add_routenode_ring(gnb_core_t *gnb_core, gnb_hash32_map_t *node_ring_ma
     gnb_node_ring_t *node_ring;
     node_ring = GNB_HASH32_UINT32_GET_PTR(node_ring_map, tun_subnet_addr4);
     if ( NULL == node_ring ) {
-        node_ring = (gnb_node_ring_t *)gnb_heap_alloc(gnb_core->heap,sizeof(gnb_node_ring_t));
+        node_ring = (gnb_node_ring_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_node_ring_t));
         memset(node_ring, 0, sizeof(gnb_node_ring_t));
         GNB_HASH32_UINT32_SET(node_ring_map, tun_subnet_addr4, node_ring);
     }
@@ -167,12 +174,77 @@ void gnb_add_routenode_ring(gnb_core_t *gnb_core, gnb_hash32_map_t *node_ring_ma
     node_ring->num++;
 }
 
+void gnb_add_temp_cidr_routenode_ring(gnb_core_t *gnb_core, gnb_cidr_route_table_list_t *temp_list, int prefix_len, uint32_t tun_subnet_addr4, gnb_node_t *node) {
+    if ( NULL == temp_list ) {
+        return;
+    }
+    if ( 0 == prefix_len ) {
+        // 0.0.0.0 (/0) 不建表
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "cidr route skip /0 default mask subnet=%s node=%llu\n",
+                 GNB_IN4_ADDR_PLAINTEXT1(&tun_subnet_addr4), node->uuid64);
+        return;
+    }
+    if ( prefix_len < 1 || prefix_len > GNB_CIDR_MAX_PREFIX_LEN || (uint32_t)prefix_len >= temp_list->size ) {
+        GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "cidr route invalid prefix_len=%d node=%llu\n", prefix_len, node->uuid64);
+        return;
+    }
+
+    gnb_cidr_route_table_t *entry = &temp_list->array[prefix_len];
+    if ( NULL == entry->node_ring_map ) {
+        uint32_t bucket_num = (prefix_len < 10) ? (1u << prefix_len) : 1024;
+        entry->prefix_len    = (uint8_t)prefix_len;
+        entry->netmask       = gnb_prefix_len_to_netmask(prefix_len);
+        entry->node_ring_map = gnb_hash32_create(gnb_core->heap, bucket_num);
+        temp_list->num++;
+        GNB_LOG2(gnb_core->log, GNB_LOG_ID_CORE, "cidr temp table create /%d netmask=%s bucket_num=%u\n",
+                 prefix_len, GNB_IN4_ADDR_PLAINTEXT1(&entry->netmask), bucket_num);
+    }
+
+    tun_subnet_addr4 &= entry->netmask;
+    gnb_add_routenode_ring(gnb_core, entry->node_ring_map, tun_subnet_addr4, node);
+    GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "cidr temp route add subnet=%s/%d -> node=%llu (table kv_num=%u)\n",
+             GNB_IN4_ADDR_PLAINTEXT1(&tun_subnet_addr4), prefix_len, node->uuid64, entry->node_ring_map->kv_num);
+}
+
+void gnb_commit_cidr_route_table_list(gnb_core_t *gnb_core, gnb_cidr_route_table_list_t *temp_list) {
+    if ( NULL == temp_list ) {
+        return;
+    }
+    int p;
+    uint32_t active_num = 0;
+    for ( p = GNB_CIDR_MAX_PREFIX_LEN; p >= 1; p-- ) {
+        if ( (uint32_t)p < temp_list->size && NULL != temp_list->array[p].node_ring_map ) {
+            active_num++;
+        }
+    }
+
+    size_t commit_size = sizeof(gnb_cidr_route_table_list_t) + sizeof(gnb_cidr_route_table_t) * active_num;
+    gnb_cidr_route_table_list_t *commit_list = (gnb_cidr_route_table_list_t *)gnb_heap_alloc(gnb_core->heap, commit_size);
+    memset(commit_list, 0, commit_size);
+    commit_list->size = active_num;
+    commit_list->num  = active_num;
+
+    uint32_t idx = 0;
+    // 单趟 32 -> 1 拷贝非空表，天然严格降序，无需排序或 memmove
+    for ( p = GNB_CIDR_MAX_PREFIX_LEN; p >= 1; p-- ) {
+        if ( (uint32_t)p < temp_list->size && NULL != temp_list->array[p].node_ring_map ) {
+            commit_list->array[idx] = temp_list->array[p];
+            GNB_LOG2(gnb_core->log, GNB_LOG_ID_CORE, "cidr route table commit [%u] /%u netmask=%s kv_num=%u\n",
+                     idx, commit_list->array[idx].prefix_len,
+                     GNB_IN4_ADDR_PLAINTEXT1(&commit_list->array[idx].netmask),
+                     commit_list->array[idx].node_ring_map->kv_num);
+            idx++;
+        }
+    }
+    gnb_core->cidr_route_table_list = commit_list;
+    GNB_LOG2(gnb_core->log, GNB_LOG_ID_CORE, "cidr route table commit finish, active_table_num=%u\n", commit_list->num);
+}
+
+/* 路由选路热路径: 保持零日志输出以确保转发性能 */
 gnb_node_t* gnb_select_route4_node(gnb_core_t *gnb_core, uint32_t dst_ip_int) {
     int i;
-    //char ip_string[INET_ADDRSTRLEN];
-    //inet_ntop(AF_INET, &dst_ip_int, ip_string, INET_ADDRSTRLEN);
-    gnb_node_t *node=NULL;
-    gnb_node_ring_t *node_ring;
+    gnb_node_t *node = NULL;
+    gnb_node_ring_t *node_ring = NULL;
     uint32_t dsp_ip_key = dst_ip_int;
 
     node = GNB_HASH32_UINT32_GET_PTR(gnb_core->ipv4_node_map, dsp_ip_key);
@@ -180,20 +252,17 @@ gnb_node_t* gnb_select_route4_node(gnb_core_t *gnb_core, uint32_t dst_ip_int) {
         goto finish;
     }
 
-    dsp_ip_key = dst_ip_int & htonl(IN_CLASSC_NET);
-    node_ring = GNB_HASH32_UINT32_GET_PTR(gnb_core->subnetc_node_ring_map, dsp_ip_key);
-    if ( node_ring ) {
-        goto got_node_ring;
+    gnb_cidr_route_table_list_t *list = gnb_core->cidr_route_table_list;
+    if ( NULL == list ) {
+        return NULL;
     }
-    dsp_ip_key = dst_ip_int & htonl(IN_CLASSB_NET);
-    node_ring = GNB_HASH32_UINT32_GET_PTR(gnb_core->subnetb_node_ring_map, dsp_ip_key);
-    if ( node_ring ) {
-        goto got_node_ring;
-    }
-    dsp_ip_key = dst_ip_int & htonl(IN_CLASSA_NET);
-    node_ring = GNB_HASH32_UINT32_GET_PTR(gnb_core->subneta_node_ring_map, dsp_ip_key);
-    if ( node_ring ) {
-        goto got_node_ring;
+    uint32_t idx;
+    for ( idx = 0; idx < list->num; idx++ ) {
+        dsp_ip_key = dst_ip_int & list->array[idx].netmask;
+        node_ring = GNB_HASH32_UINT32_GET_PTR(list->array[idx].node_ring_map, dsp_ip_key);
+        if ( NULL != node_ring ) {
+            goto got_node_ring;
+        }
     }
     return NULL;
 
@@ -212,8 +281,8 @@ got_node_ring:
     }
 
 SIMPLE_FAULT_TOLERANT:
-    for ( i=0; i<node_ring->num; i++ ) {
-        if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) &node_ring->nodes[i]->udp_addr_status ) {
+    for ( i = 0; i < node_ring->num; i++ ) {
+        if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node_ring->nodes[i]->udp_addr_status ) {
             return node_ring->nodes[i];
         }
     }
@@ -221,19 +290,21 @@ SIMPLE_FAULT_TOLERANT:
 
 SIMPLE_LOAD_BALANCE:
     if ( gnb_core->conf->pf_worker_num > 0 ) {
+        /* 设计说明：pf_worker_num > 0 时按设计不支持 SIMPLE_LOAD_BALANCE 轮询，固定返回首节点以规避 cur_index 并发修改。 */
         return node_ring->nodes[0];
     }
 
-    for ( i=0; i<node_ring->num; i++ ) {
-        node = node_ring->nodes[ node_ring->cur_index ];
+    for ( i = 0; i < node_ring->num; i++ ) {
+        node = node_ring->nodes[node_ring->cur_index];
+        node_ring->cur_index++;
+        if ( node_ring->cur_index >= node_ring->num ) {
+            node_ring->cur_index = 0;
+        }
         if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) {
-            node_ring->cur_index++;
-            if ( node_ring->cur_index >= node_ring->num ) {
-                node_ring->cur_index = 0;
-            }
             return node;
         }
     }
+    return node_ring->nodes[0];
 
 finish:
     return node;
@@ -264,40 +335,93 @@ SIMPLE_FAULT_TOLERANT:
     return gnb_core->fwd_node_ring.nodes[0];
 SIMPLE_LOAD_BALANCE:
     if ( gnb_core->conf->pf_worker_num > 0 ) {
+        /* 设计说明：pf_worker_num > 0 时按设计不支持 SIMPLE_LOAD_BALANCE 轮询，固定返回首节点以规避 cur_index 并发修改。 */
         return gnb_core->fwd_node_ring.nodes[0];
     }
     for ( i=0; i<gnb_core->fwd_node_ring.num; i++ ) {
         node = gnb_core->fwd_node_ring.nodes[ gnb_core->fwd_node_ring.cur_index ];
+        gnb_core->fwd_node_ring.cur_index++;
+        if ( gnb_core->fwd_node_ring.cur_index >= gnb_core->fwd_node_ring.num ) {
+            gnb_core->fwd_node_ring.cur_index = 0;
+        }
         if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) {
-            gnb_core->fwd_node_ring.cur_index++;
-            if ( gnb_core->fwd_node_ring.cur_index >= gnb_core->fwd_node_ring.num ) {
-                gnb_core->fwd_node_ring.cur_index = 0;
-            }
             return node;
         }
     }
     return gnb_core->fwd_node_ring.nodes[0];
 }
 
+/*
+ * 核验收到报文的来源 IP 是否匹配 node 经 ping/pong 认证后的有效地址。
+ * 只比对 IP 地址不强比对端口：当对端开启 --multi-socket=on 时，PING 可能由多个 UDP 端口发出，
+ * udp_sockaddr4.sin_port 记录的可能是最后一个到达的端口，而实际数据走 socket4_idx 对应端口，
+ * 两者 IP 一致但端口可能不同。
+ * 返回值：1 表示匹配，0 表示不匹配或尚未完成该协议族的 ping/pong 认证。
+ */
+int gnb_node_match_verified_ip(gnb_node_t *node, gnb_sockaddress_t *source_node_addr) {
+    if ( NULL == node || NULL == source_node_addr ) {
+        return 0;
+    }
+    if ( AF_INET == source_node_addr->addr_type ) {
+        if ( !(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PING | GNB_NODE_STATUS_IPV4_PONG)) ) {
+            return 0;
+        }
+        if ( INADDR_ANY != node->udp_sockaddr4.sin_addr.s_addr
+             && node->udp_sockaddr4.sin_addr.s_addr == source_node_addr->addr.in.sin_addr.s_addr ) {
+            return 1;
+        }
+        return 0;
+    }
+    if ( AF_INET6 == source_node_addr->addr_type ) {
+        if ( !(node->udp_addr_status & (GNB_NODE_STATUS_IPV6_PING | GNB_NODE_STATUS_IPV6_PONG)) ) {
+            return 0;
+        }
+        if ( 0 != memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))
+             && 0 == memcmp(&node->udp_sockaddr6.sin6_addr, &source_node_addr->addr.in6.sin6_addr, sizeof(struct in6_addr)) ) {
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_payload16_t *payload) {
     struct sockaddr_in  in;
     struct sockaddr_in6 in6;
-    if ( 0 == address->port ) {
+    uint8_t socket_idx;
+
+    if ( NULL == address || 0 == address->port ) {
         return;
     }
+    /* 使用 address->socket_idx 从对应套接字发出（支持多套接字 DETECT 'e' 原路回复）；
+     * 同时校验协议族启用标志与套接字数量，越界时回退到 0 号套接字。 */
+    socket_idx = address->socket_idx;
+
     if ( AF_INET6 == address->type ) {
-        memset(&in6,0,sizeof(struct sockaddr_in6));
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) || 0 == gnb_core->conf->udp6_socket_num ) {
+            return;
+        }
+        if ( socket_idx >= gnb_core->conf->udp6_socket_num ) {
+            socket_idx = 0;
+        }
+        memset(&in6, 0, sizeof(struct sockaddr_in6));
         in6.sin6_family = AF_INET6;
         in6.sin6_port = address->port;
         memcpy(&in6.sin6_addr, address->address.addr6, 16);
-        sendto(gnb_core->udp_ipv6_sockets[0], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6) );
+        sendto(gnb_core->udp_ipv6_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6));
     }
     if ( AF_INET == address->type ) {
-        memset(&in,0,sizeof(struct sockaddr_in));
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) || 0 == gnb_core->conf->udp4_socket_num ) {
+            return;
+        }
+        if ( socket_idx >= gnb_core->conf->udp4_socket_num ) {
+            socket_idx = 0;
+        }
+        memset(&in, 0, sizeof(struct sockaddr_in));
         in.sin_family = AF_INET;
         in.sin_port = address->port;
         memcpy(&in.sin_addr, address->address.addr4, 4);
-        sendto(gnb_core->udp_ipv4_sockets[0], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
+        sendto(gnb_core->udp_ipv4_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
     }
 }
 
@@ -445,7 +569,10 @@ gnb_address_t* gnb_select_index_address(gnb_core_t *gnb_core, uint64_t now_sec) 
 SIMPLE_FAULT_TOLERANT:
     for ( i=0; i<gnb_core->index_address_ring.address_list->num; i++ ) {
         gnb_address = &gnb_core->index_address_ring.address_list->array[i];
-        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && ( AF_INET6 == gnb_address->type) ) {
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) && (AF_INET6 == gnb_address->type) ) {
+            continue;
+        }
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && (AF_INET == gnb_address->type) ) {
             continue;
         }
         if ( GNB_ADDRESS_AVAILABLE(gnb_address, now_sec) ) {
@@ -461,7 +588,10 @@ SIMPLE_LOAD_BALANCE:
         if ( gnb_core->index_address_ring.cur_index >= gnb_core->index_address_ring.address_list->num ) {
             gnb_core->index_address_ring.cur_index = 0;
         }
-        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && ( AF_INET6 == gnb_address->type) ) {
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) && (AF_INET6 == gnb_address->type) ) {
+            continue;
+        }
+        if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && (AF_INET == gnb_address->type) ) {
             continue;
         }
         if ( GNB_ADDRESS_AVAILABLE(gnb_address,now_sec) ) {
@@ -491,7 +621,7 @@ SIMPLE_FAULT_TOLERANT:
     for ( i=0; i<gnb_core->index_node_ring.num; i++ ) {
         gnb_index_node = gnb_core->index_node_ring.nodes[i];
         if ( GNB_NODE_STATUS_IPV6_PONG & gnb_index_node->udp_addr_status || GNB_NODE_STATUS_IPV4_PONG  & gnb_index_node->udp_addr_status ) {
-            return gnb_core->index_node_ring.nodes[i];
+            return gnb_index_node;
         }
     }
     return gnb_core->index_node_ring.nodes[0];
@@ -504,7 +634,7 @@ SIMPLE_LOAD_BALANCE:
             gnb_core->index_node_ring.cur_index = 0;
         }
         if ( GNB_NODE_STATUS_IPV6_PONG & gnb_index_node->udp_addr_status || GNB_NODE_STATUS_IPV4_PONG  & gnb_index_node->udp_addr_status ) {
-            return gnb_core->index_node_ring.nodes[i];
+            return gnb_index_node;
         }
     }
     return gnb_core->index_node_ring.nodes[0];
@@ -546,7 +676,7 @@ gnb_address_t* gnb_select_available_address4(gnb_core_t *gnb_core, gnb_node_t *n
 
         //如果存在多个地址，选择更新时间是最新的
         if ( NULL != address ) {
-            if ( address_list->array[i].ts_sec > address->ts_sec ) {
+            if ( address->ts_sec > address_list->array[i].ts_sec ) {
                 continue;
             }
         }
@@ -565,7 +695,7 @@ gnb_address_t* gnb_select_available_address4(gnb_core_t *gnb_core, gnb_node_t *n
         }
         //如果存在多个地址，选择更新时间是最新的
         if ( NULL != address ) {
-            if ( address_list->array[i].ts_sec > address->ts_sec ) {
+            if ( address->ts_sec > address_list->array[i].ts_sec ) {
                 continue;
             }
         }
@@ -624,7 +754,6 @@ int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *pa
 
 static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
-    int ret;
     gnb_address_list_t *static_address_list;
     if ( node->type & GNB_NODE_TYPE_STATIC_FWD ) {
         static_address_list  = (gnb_address_list_t *)&node->static_address_block;
@@ -652,13 +781,23 @@ static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node
     }
 
 send_by_ipv6:
-    if ( (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) && memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) ) {
-        sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
+    if ( (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG)
+         && (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6)
+         && gnb_core->conf->udp6_socket_num > 0
+         && node->socket6_idx < gnb_core->conf->udp6_socket_num
+         && memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
+        sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6));
         goto finish;
     }
 
 send_by_ipv4:
-    ret = sendto(gnb_core->udp_ipv4_sockets[ node->socket4_idx ], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+    /* 仅在启用 IPv4 且套接字与端口有效时发送，防止纯 IPv6(-6) 模式下穿透调用未启用的 udp_ipv4_sockets[0] */
+    if ( (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4)
+         && gnb_core->conf->udp4_socket_num > 0
+         && node->socket4_idx < gnb_core->conf->udp4_socket_num
+         && 0 != node->udp_sockaddr4.sin_port ) {
+        sendto(gnb_core->udp_ipv4_sockets[node->socket4_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+    }
 finish:
     return 0;
 }
@@ -716,7 +855,7 @@ static void gnb_std_uf_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_
 p2p_forwarding:
 
     if ( GNB_SEND_BY_P2P_IPV6 == send_flag ) {
-        if ( memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any,sizeof(struct in6_addr)) ) {
+        if ( 0 == memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
             return;
         }
         sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
@@ -764,7 +903,7 @@ try_to_standard_forwarding:
 standard_forwarding:
 
     if ( GNB_SEND_BY_FWD_IPV6 == send_flag ) {
-        if ( memcmp(&fwd_node->udp_sockaddr6.sin6_addr, &in6addr_any,sizeof(struct in6_addr)) ) {
+        if ( 0 == memcmp(&fwd_node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
             return;
         }
         sendto(gnb_core->udp_ipv6_sockets[fwd_node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&fwd_node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
@@ -816,7 +955,7 @@ try_to_unified_forwarding:
 unified_forwarding:
 
     if ( GNB_SEND_BY_FWD_IPV6 == send_flag ) {
-        if ( memcmp(&fwd_node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) ) {
+        if ( 0 == memcmp(&fwd_node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
             return;
         }
         sendto(gnb_core->udp_ipv6_sockets[fwd_node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&fwd_node->udp_sockaddr6, sizeof(struct sockaddr_in6) );

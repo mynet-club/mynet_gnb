@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#include "gnb_def.h"
 #include "gnb_ring_buffer_fixed.h"
 
 /*
@@ -63,19 +64,21 @@ static unsigned short get_valid_block_num_mask(unsigned short block_num_mask) {
 
 size_t gnb_ring_buffer_fixed_sum_size(size_t block_size, unsigned short block_num_mask) {
     unsigned short valid_mask = get_valid_block_num_mask(block_num_mask);
+    size_t aligned_block_size = ALIGN_UP_8(block_size);
     size_t block_num = valid_mask + 1;
-    size_t memory_size = sizeof(gnb_ring_buffer_fixed_t) + block_size * block_num;
+    size_t memory_size = sizeof(gnb_ring_buffer_fixed_t) + aligned_block_size * block_num;
     return memory_size;
 }
 
 gnb_ring_buffer_fixed_t* gnb_ring_buffer_fixed_init(void *memory, size_t block_size, unsigned short block_num_mask) {
     gnb_ring_buffer_fixed_t *gnb_ring_buffer_fixed = (gnb_ring_buffer_fixed_t*)memory;
     unsigned short valid_mask = get_valid_block_num_mask(block_num_mask);
+    size_t aligned_block_size = ALIGN_UP_8(block_size);
     size_t block_num = valid_mask + 1;
-    size_t memory_size = sizeof(gnb_ring_buffer_fixed_t) + block_size * block_num;
+    size_t memory_size = sizeof(gnb_ring_buffer_fixed_t) + aligned_block_size * block_num;
     memset(memory, 0, memory_size);
     gnb_ring_buffer_fixed->block_num_mask = valid_mask; // 严格存入归一化后的合法掩码
-    gnb_ring_buffer_fixed->block_size = block_size;
+    gnb_ring_buffer_fixed->block_size = aligned_block_size;
     gnb_ring_buffer_fixed->memory_size = memory_size;
     return gnb_ring_buffer_fixed;
 }

@@ -77,11 +77,11 @@ typedef struct _gnb_ctl_core_zone_t {
     unsigned char wan4_addr[4];
     uint16_t wan4_port;   //网络字节序
     gnb_log_ctx_t log_ctx_st;
-    unsigned char index_address_block[ sizeof(gnb_address_list_t) + sizeof(gnb_address_t) * GNB_MAX_ADDR_RING ];
-    unsigned char ufwd_address_block[ sizeof(gnb_address_list_t) + sizeof(gnb_address_t) * 16 ];
-    unsigned char  tun_payload_block[ GNB_PAYLOAD_BUFFER_PADDING_SIZE + sizeof(gnb_payload16_t) + GNB_MAX_PAYLOAD_BLOCK_SIZE ];
-    unsigned char inet_payload_block[ GNB_PAYLOAD_BUFFER_PADDING_SIZE + sizeof(gnb_payload16_t) + GNB_MAX_PAYLOAD_BLOCK_SIZE ];
-    unsigned char pf_worker_payload_blocks[0];
+    unsigned char index_address_block[ sizeof(gnb_address_list_t) + sizeof(gnb_address_t) * GNB_MAX_ADDR_RING ] __attribute__((aligned(8)));
+    unsigned char ufwd_address_block[ sizeof(gnb_address_list_t) + sizeof(gnb_address_t) * 16 ] __attribute__((aligned(8)));
+    unsigned char  tun_payload_block[ GNB_PAYLOAD_BUFFER_PADDING_SIZE + sizeof(gnb_payload16_t) + GNB_MAX_PAYLOAD_BLOCK_SIZE ] __attribute__((aligned(8)));
+    unsigned char inet_payload_block[ GNB_PAYLOAD_BUFFER_PADDING_SIZE + sizeof(gnb_payload16_t) + GNB_MAX_PAYLOAD_BLOCK_SIZE ] __attribute__((aligned(8)));
+    unsigned char pf_worker_payload_blocks[0] __attribute__((aligned(8)));
 } gnb_ctl_core_zone_t;
 
 typedef struct _gnb_ctl_status_zone_t {

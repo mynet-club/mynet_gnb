@@ -60,7 +60,6 @@ void gnb_setup_listen_addr_port(char *listen_address6_string, uint16_t *port_ptr
 #define SET_NODE_WORKER_QUEUE          (GNB_OPT_INIT + 13)
 #define SET_INDEX_WORKER_QUEUE         (GNB_OPT_INIT + 14)
 #define SET_INDEX_SERVICE_WORKER_QUEUE (GNB_OPT_INIT + 15)
-#define SET_PACKET_FILTER_WORKER_QUEUE (GNB_OPT_INIT + 16)
 
 #define SET_PORT_DETECT                (GNB_OPT_INIT + 17)
 
@@ -297,7 +296,6 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
       { "node-worker-queue",          required_argument,  0, SET_NODE_WORKER_QUEUE },
       { "index-worker-queue",         required_argument,  0, SET_INDEX_WORKER_QUEUE },
       { "index-worker-service-queue", required_argument,  0, SET_INDEX_SERVICE_WORKER_QUEUE },
-      { "packet-filter-woker-queue",  required_argument,  0, SET_PACKET_FILTER_WORKER_QUEUE },
     
       { "port-detect",               required_argument,  0, SET_PORT_DETECT },
 
@@ -395,12 +393,13 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
             #endif
             break;
         case SET_IF_DRV:
-            if ( !strncmp(optarg, "wintun", sizeof("wintun")-1) ) {
-                conf->if_drv = GNB_IF_DRV_TYPE_TAP_WINTUN;
-            } else if ( !strncmp(optarg, "tap-windows", sizeof("tap-windows")-1) ) {
-                conf->if_drv = GNB_IF_DRV_TYPE_TAP_WINDOWS;
-            } else {
+            if ( 0 == strcmp(optarg, "wintun") ) {
+                conf->if_drv = GNB_IF_DRV_TYPE_WINTUN;
+            } else if ( 0 == strcmp(optarg, "default") ) {
                 conf->if_drv = GNB_IF_DRV_TYPE_DEFAULT;
+            } else {
+                printf("invalid --if-drv [%s]\n", optarg);
+                exit(1);
             }
             break;
         case 'l':
@@ -447,6 +446,7 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
             break;
         case SET_SAFE_INDEX:
             conf->safe_index = 1;
+            break;
         case SET_SYSTEMD_DAEMON:
             conf->systemd_daemon = 1;
             break;
@@ -678,6 +678,15 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
                 conf->unified_forwarding = GNB_UNIFIED_FORWARDING_AUTO;
             }
             break;
+        case SET_STANDARD_FORWARDING:
+            if ( !strncmp(optarg, "on", 2) ) {
+                conf->standard_forwarding = 1;
+            } else if ( !strncmp(optarg, "off", 3) ) {
+                conf->standard_forwarding = 0;
+            } else {
+                conf->standard_forwarding = 1;
+            }
+            break;
         case SET_DIRECT_FORWARDING:
             if ( !strncmp(optarg, "on", 2) ) {
                 conf->direct_forwarding = 1;
@@ -759,6 +768,9 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
         conf->activate_index_worker         = 0;
         conf->activate_index_service_worker = 1;
         conf->activate_detect_worker        = 0;
+        /* 独立索引服务节点不开启 TUN 转发，清零 pf_worker 与压缩配置避免无用缓冲分配 */
+        conf->pf_worker_num                 = 0;
+        conf->zip_level                     = 0;
         conf->index_service_woker_queue_length = 0x7FF;
     }
 
@@ -796,11 +808,25 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
         conf->index_service_lru_size = 1024*2;
         break;
     }
+    /*
+     * 设计定论（收包入口 128 字节安全余量）：
+     * 限制所有外部 UDP/TUN 收包上限为 payload_block_size - GNB_PAYLOAD_SAFETY_MARGIN(128)，
+     * 为下游统一转发追加 32 字节 foot 等尾部扩展操作预留充足物理缓冲余量，防止越界。
+     */
     conf->payload_in_block_size = conf->payload_block_size - GNB_PAYLOAD_SAFETY_MARGIN;
 
     if ( 1 == conf->multi_socket ) {
         conf->udp6_socket_num = 1;
         conf->udp4_socket_num = 5;
+    } else {
+        conf->udp6_socket_num = 1;
+        conf->udp4_socket_num = 1;
+    }
+    if ( !(conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) ) {
+        conf->udp6_socket_num = 0;
+    }
+    if ( !(conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) ) {
+        conf->udp4_socket_num = 0;
     }
     if ( conf->node_woker_queue_length < GNB_WORKER_MIN_QUEUE ) {
         conf->node_woker_queue_length = GNB_WORKER_MIN_QUEUE;
@@ -948,7 +974,8 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --packet-filter-worker-queue  packet filter worker queue length\n");
 
     printf("      --port-detect                 node address detect port range,start,end\n");
-    printf("      --detect-interval             node address detect interval default %u,%u\n", GNB_ADDRESS_DETECT_INTERVAL_USEC,GNB_FULL_DETECT_INTERVAL_SEC);
+    printf("      --detect-interval             <step_usec>,<full_sec> node address detect interval (microseconds,seconds) default %u,%u\n",
+           GNB_ADDRESS_DETECT_INTERVAL_USEC, GNB_FULL_DETECT_INTERVAL_SEC);
 
     printf("      --mtu                         TUN Device MTU ipv4:532~1500,ipv6:1280~1500\n");
     printf("      --crypto                      ip frame crypto \"xor\",\"arc4\",\"none\" default:\"xor\"\n");
@@ -961,7 +988,7 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --multi-forward-type          \"simple-fault-tolerant\",\"simple-load-balance\" default:\"simple-fault-tolerant\"\n");
 
     #ifdef _WIN32
-    printf("      --if-drv                      interface driver \"tap-windows\",\"wintun\" default:\"wintun\"\n");
+    printf("      --if-drv                      interface driver \"wintun\",\"default\" default:\"wintun\"\n");
     #endif
 
     #ifdef __UNIX_LIKE_OS__

@@ -108,6 +108,15 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
         return;
     }
     xor_crypto(src_node->crypto_key, (unsigned char *)&post_addr_frame->data, sizeof(struct post_addr_frame_data));
+    // 校验内层源节点 ID 与 key512 与外层签名节点一致，防止持合法密钥的节点冒充其他节点污染索引表
+    if ( gnb_ntohll(post_addr_frame->data.src_uuid64) != src_uuid64 ||
+         0 != memcmp(post_addr_frame->data.src_key512, src_node->key512, 64) ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "handle_post_addr_frame error identity mismatch src=%llu %s\n",
+                 src_uuid64,
+                 gnb_sockaddress_port_str(sockaddress, address_string1, gnb_core->conf->addr_secure)
+        );
+        return;
+    }
     key_address = GNB_LRU32_HASH_GET_VALUE(index_service_worker_ctx->lru, post_addr_frame->data.src_key512, 64);
     gnb_address_list_t *address6_list;
     gnb_address_list_t *address4_list;
@@ -130,6 +139,7 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     key_address->uuid64 = gnb_ntohll(post_addr_frame->data.src_uuid64);
     gnb_address_t *address = alloca(sizeof(gnb_address_t));
+    memset(address, 0, sizeof(gnb_address_t));
     address->ts_sec = index_service_worker_ctx->now_time_sec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         if ( index_service_worker_ctx->now_time_sec - key_address->last_post_addr6_sec < GNB_POST_ADDR_LIMIT_SEC ) {
@@ -219,9 +229,10 @@ static void send_echo_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigne
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "send_echo_addr_frame error node=%llu is miss\n", uuid64);
         return;
     }
+    echo_addr_frame->index_node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
     xor_crypto(node->crypto_key, (unsigned char *)&echo_addr_frame->data, sizeof(struct echo_addr_frame_data));
-    ed25519_sign(echo_addr_frame->src_sign, (const unsigned char *)&echo_addr_frame->data, sizeof(struct echo_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);        
-    gnb_send_to_node(gnb_core, node, index_service_worker_ctx->index_frame_payload, GNB_ADDR_TYPE_IPV6|GNB_ADDR_TYPE_IPV4);
+    ed25519_sign(echo_addr_frame->src_sign, (const unsigned char *)&echo_addr_frame->data, sizeof(struct echo_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
+    gnb_send_to_address(gnb_core, address, index_service_worker_ctx->index_frame_payload);
 }
 
 /*把 src_key_address里nodeid及ip地址 发到 dst_key_address 对于的nodeid的节点*/
@@ -334,8 +345,17 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         return;
     }
     xor_crypto(src_node->crypto_key, (unsigned char *)&request_addr_frame->data, sizeof(struct request_addr_frame_data));
-    gnb_uuid_t src_uuid64 = gnb_ntohll(request_addr_frame->data.src_uuid64);             
+    gnb_uuid_t src_uuid64 = gnb_ntohll(request_addr_frame->data.src_uuid64);
     gnb_uuid_t dst_uuid64 = gnb_ntohll(request_addr_frame->data.dst_uuid64);
+    if ( src_uuid64 != node_uuid64 ||
+         0 != memcmp(request_addr_frame->data.src_key512, src_node->key512, 64) ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "handle_request_addr_frame error identity mismatch src=%llu node_uuid64=%llu %s\n",
+                 src_uuid64,
+                 node_uuid64,
+                 gnb_sockaddress_port_str(sockaddress, address_string1, gnb_core->conf->addr_secure)
+        );
+        return;
+    }
     l_key_address = GNB_LRU32_HASH_GET_VALUE(index_service_worker_ctx->lru, request_addr_frame->data.src_key512, 64);
     if ( NULL==l_key_address ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST src[%llu] => [%llu] l_key_address[%s] is Not Found\n",
@@ -400,6 +420,7 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
     gnb_address_list_t *address6_list = (gnb_address_list_t *)l_key_address->address6_list_block;
     gnb_address_list_t *address4_list = (gnb_address_list_t *)l_key_address->address4_list_block;
     gnb_address_t *address = alloca(sizeof(gnb_address_t));
+    memset(address, 0, sizeof(gnb_address_t));
     address->ts_sec = index_service_worker_ctx->now_time_sec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         gnb_address6_set(address, &sockaddress->addr.in6);

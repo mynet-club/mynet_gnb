@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/socket.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -45,13 +46,8 @@ void bind_socket_if(gnb_core_t *gnb_core) {
     if ( '\0' == gnb_core->conf->socket_ifname[0] ) {
         return;
     }
-    int i;
-    for ( i=0; i < gnb_core->conf->udp6_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv6_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
-    for ( i=0; i < gnb_core->conf->udp4_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv4_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
+    /* FreeBSD 无按网卡名绑定单个 UDP 套接字的通用选项（如 Linux SO_BINDTODEVICE），--socket-if-name 在此平台不生效，建议改用 -L 绑定指定网卡 IP */
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "bind_socket_if is not supported on FreeBSD, ignore [%s]\n", gnb_core->conf->socket_ifname);
 }
 
 static void if_up_script(gnb_core_t *gnb_core) {
@@ -121,8 +117,10 @@ static void set_route4(gnb_core_t *gnb_core) {
     wlen = write(s, &rtmsg, sizeof(rtmsg));
     if ( -1 == wlen ) {
         perror("#set_route4 write");
+        close(s);
         return;
     }
+    close(s);
     return;
 }
 
@@ -134,6 +132,7 @@ static void setifmtu(char *if_name,int mtu) {
     ifr.ifr_mtu = mtu;
     if ( (socket_fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0 ) {
         perror("socket");
+        return;
     }
     int ret =  ioctl(socket_fd, SIOCSIFMTU, &ifr);
     if ( -1==ret ) {
@@ -239,12 +238,17 @@ static int open_tun_freebsd(gnb_core_t *gnb_core) {
     flags |= FD_CLOEXEC;
     fcntl(gnb_core->tun_fd, F_SETFD, flags);
     /*
-    TUNSIFHEAD The argument should be    a pointer to an    int; a non-zero    value
-    turns off ``link-layer'' mode,    and enables ``multi-af'' mode,
-    where every packet is preceded    with a four byte address fam-ily.
-    */
-    int on = 0;
-    ioctl(gnb_core->tun_fd, TUNSIFHEAD, &on, sizeof(on));
+     * 开启 TUNSIFHEAD multi-af 模式以同时支持 IPv4/IPv6 收发，
+     * 每帧数据前带有 4 字节网络序地址族头（htonl(AF_INET) / htonl(AF_INET6)）。
+     */
+    int on = 1;
+    if ( ioctl(gnb_core->tun_fd, TUNSIFHEAD, &on) < 0 ) {
+        perror("ioctl TUNSIFHEAD");
+    }
+    set_addr6(gnb_core->ifname,
+              gnb_in6_addr_str(&gnb_core->local_node->tun_ipv6_addr, address_string1, 0),
+              "FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:0000:0000"
+    );
     set_addr4(gnb_core->ifname,
               gnb_in4_addr_str(&gnb_core->local_node->tun_addr4, address_string1, 0),
               gnb_in4_addr_str(&gnb_core->local_node->tun_netmask_addr4, address_string2, 0)
@@ -258,19 +262,47 @@ static int open_tun_freebsd(gnb_core_t *gnb_core) {
 
 static int read_tun_freebsd(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     ssize_t rlen;
-    rlen = read(gnb_core->tun_fd, buf, buf_size);
-    return rlen;
+    uint32_t type;
+    struct iovec iv[2];
+
+    iv[0].iov_base = (char *)&type;
+    iv[0].iov_len  = sizeof(type);
+    iv[1].iov_base = buf;
+    iv[1].iov_len  = buf_size;
+
+    rlen = readv(gnb_core->tun_fd, iv, 2);
+    if ( -1 == rlen ) {
+        return rlen;
+    }
+    if ( rlen - (ssize_t)sizeof(uint32_t) <= 0 ) {
+        return -1;
+    }
+    return rlen - sizeof(uint32_t);
 }
 
 static int write_tun_freebsd(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
-    ssize_t wlen;
-    wlen = write(gnb_core->tun_fd, buf, buf_size);
-    return wlen;
+    uint32_t type;
+    struct iovec iv[2];
+    struct ip *iph = (struct ip *)buf;
+
+    if ( 6 == iph->ip_v ) {
+        type = htonl(AF_INET6);
+    } else {
+        type = htonl(AF_INET);
+    }
+
+    iv[0].iov_base = (char *)&type;
+    iv[0].iov_len  = sizeof(type);
+    iv[1].iov_base = buf;
+    iv[1].iov_len  = buf_size;
+
+    return writev(gnb_core->tun_fd, iv, 2);
 }
 
 static int close_tun_freebsd(gnb_core_t *gnb_core) {
     if_down_script(gnb_core);
     close(gnb_core->tun_fd);
+    gnb_core->tun_fd = -1;
     return 0;
 }
 

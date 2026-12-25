@@ -45,13 +45,8 @@ void bind_socket_if(gnb_core_t *gnb_core) {
     if ('\0' == gnb_core->conf->socket_ifname[0]) {
         return;
     }
-    int i;
-    for (i = 0; i < gnb_core->conf->udp6_socket_num; i++) {
-        setsockopt(gnb_core->udp_ipv6_sockets[i], SOL_SOCKET, IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
-    for (i = 0; i < gnb_core->conf->udp4_socket_num; i++) {
-        setsockopt(gnb_core->udp_ipv4_sockets[i], SOL_SOCKET, IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
+    /* NetBSD 无按网卡名绑定单个 UDP 套接字的通用选项（如 Linux SO_BINDTODEVICE），--socket-if-name 在此平台不生效，建议改用 -L 绑定指定网卡 IP */
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "bind_socket_if is not supported on NetBSD, ignore [%s]\n", gnb_core->conf->socket_ifname);
 }
 
 static void if_up_script(gnb_core_t *gnb_core) {
