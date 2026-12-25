@@ -94,6 +94,16 @@ class StatusTest(unittest.TestCase):
                 self.assertEqual(entry["status"], "invalid")
             self.assertFalse(c["ios"]["supports_mynet_gnb_root"])
 
+    def test_portable_beta(self):
+        skill = SCRIPT.parents[1] / "skills/gnb-manager/scripts/gnb_status.py"
+        out = subprocess.check_output([sys.executable, str(skill), "--channel", "beta", "--json"],
+                                      cwd=self.repo, text=True)
+        data = json.loads(out)
+        self.assertEqual(data, self.status("--channel", "beta"))
+        self.assertFalse(data["evidence"]["collected"])
+        self.assertIn("make -C tests check-forwarding", data["suggested_commands"])
+        self.assertEqual(len(data["evidence"]["missing"]), 4)
+
     def test_channels(self):
         for i, channel in enumerate(("dev", "beta", "stable")):
             data = self.status("--channel", channel)
