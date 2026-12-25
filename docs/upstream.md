@@ -95,3 +95,21 @@ git merge-base HEAD vendor/dev
 - 统一转发和 UR0 按新版互斥。原生来源验证上一跳 IP，受管来源匹配有效策略的端点和端口。两者共用单次入口策略判断，受管流量不写入原生回程中继。未改变中继出口的目标策略。未增加旧探测帧兼容。作者配置向导中 9 处行尾双空格改用显式 Markdown 换行标记。
 - 快查用 `make -C tests check-forwarding`。完整验证还使用历史 Proxy 用例直接编译当前源码，和原有历史补丁重放分别验证。macOS 强制重建用 `make -B -j4 -f Makefile.Darwin all`，再核对 `./gnb --version`。平台实机和新旧混组要单独验证。
 - 首次归档的准备工具单独保存在 maintenance/dev-20261225，限定 25 日原包摘要。不得用于补齐未知版本的缺失文件。产品发行锁未随融合变更。
+
+### 将 main 的单项产品修复同步到当前 Dev
+
+从已验证的 Dev 提交新建临时分支。先检查目标提交的依赖和改动范围。此流程用于同一作者快照上的产品修复，保持 vendor/dev 和 main 不动。
+
+```sh
+# dev 是当前 integration 分支名，base 是已验收的 Dev 提交，fix 是待同步的 main 提交
+git merge-base --is-ancestor "$dev" "$base" &&
+git merge-base --is-ancestor "$fix" main &&
+git switch -c "sync/$fix" "$base" &&
+git cherry-pick -x "$fix"
+```
+
+发生冲突时逐块保留已有测试、追加新目标，核对后执行 `git cherry-pick --continue`。放弃本次摘取可用 `git cherry-pick --abort`。用 `git diff "$base" HEAD --stat` 核对增量。对预期原样导入的文件，用 `git diff --exit-code "$fix" HEAD -- 文件路径` 验证。
+
+Proxy 修复先跑 `make -C tests check-proxy`，再跑 `make -C tests check-extension-matrix` 和 `make upstream-verify`。宿主复验见 [平台与宿主复验](extension-boundaries.md#平台与宿主复验)。工作树干净且回归通过后，在临时分支记录 `tip=$(git rev-parse HEAD)`，执行 `git switch "$dev" && git merge --ff-only "$tip"`。无法快进时重新核对集成基线。
+
+首次记录：以 ae3b269 为基线摘取 2949608，得到 f22832c。冲突仅涉及 tests/Makefile 的测试清单及构建规则。Proxy 实现和多出口测试与来源提交一致。GCC 对原有组名拷贝的截断警告仅在多出口测试的产品对象上保留为警告，测试本身仍启用 -Werror。
