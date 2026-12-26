@@ -127,6 +127,11 @@ fi
 # 宁可多标，不可漏标 —— 漏标是错的包名，多标只是一个丑点的包名。
 case "$AUTHOR_IDENTITY" in
     opengnb/opengnb@*) : ;;
+    zip-sha256:*) if [ "$CHANNEL" = beta ] && [ "$PUBLISH" = internal ]; then
+        [ "$TAG" = "v$SRC_VERSION-beta" ] || die "beta tag must be v$SRC_VERSION-beta"
+    else
+        case "$TAG" in *-dev*) : ;; *) TAG="$TAG-dev" ;; esac
+    fi ;;
     *)  case "$TAG" in
             *-dev*) : ;;
             *) TAG="$TAG-dev" ;;
@@ -220,7 +225,11 @@ echo "  version OK ($_work_ver)"
 _has_proxy_src=0
 { [ -f "$WORK/mynet/proxy/gnb_proxy.c" ] || [ -f "$WORK/src/gnb_proxy.c" ]; } && _has_proxy_src=1
 _has_features=0
-grep -qF 'Features: proxy' "$WORK/src/cli/gnb.c" 2>/dev/null && _has_features=1
+if [ "$CHANNEL" = beta ]; then
+    grep -qF 'printf("Features:")' "$WORK/src/cli/gnb.c" && grep -qF 'printf(" proxy")' "$WORK/src/cli/gnb.c" && _has_features=1
+else
+    grep -qF 'Features: proxy' "$WORK/src/cli/gnb.c" 2>/dev/null && _has_features=1
+fi
 
 if [ "$FEATURES_MARK" = "present" ]; then
     if [ "$_has_proxy_src" -ne 1 ]; then
@@ -325,6 +334,14 @@ binary_strings() {
     fi
 }
 FEATURES_LINE="$(binary_strings "$GNB_OUT" | grep -F 'Features: proxy' | head -1 || true)"
+if [ "$CHANNEL" = beta ]; then
+    # The modular CLI prints the feature list in separate fragments.
+    marks=$(binary_strings "$GNB_OUT")
+    for fragment in 'Features:' ' probe-v1 probe-v2' ' proxy'; do
+        printf '%s\n' "$marks" | grep -Fqx "$fragment" || die "missing beta feature fragment: $fragment"
+    done
+    FEATURES_LINE="Features: probe-v1 probe-v2 proxy"
+fi
 PROXY_LINE="$(binary_strings "$GNB_OUT" | grep -E 'proxy\.conf|ingress_open' | head -1 || true)"
 
 echo "  Features 行: ${FEATURES_LINE:-<未命中>}"
