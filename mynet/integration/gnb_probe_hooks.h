@@ -4,12 +4,16 @@ struct _gnb_core_t;
 #ifdef GNB_NO_PROBE
 #define gnb_ext_probe_init(c,d) ((void)0)
 #define gnb_ext_probe_tick(c) ((void)0)
+#define gnb_ext_probe_discovery(c,p) 1
+#define gnb_ext_probe_first_request(c,p) 0
 #define gnb_ext_probe_pair(c,a,b) 1
 #define gnb_ext_probe_allow_full_detect(c) 1
 #define gnb_ext_probe_consume_budget(c,p) 1
 #else
 void gnb_ext_probe_init(struct _gnb_core_t *, const char *);
 void gnb_ext_probe_tick(struct _gnb_core_t *);
+int gnb_ext_probe_discovery(struct _gnb_core_t *, uint64_t);
+int gnb_ext_probe_first_request(struct _gnb_core_t *, uint64_t);
 int gnb_ext_probe_pair(struct _gnb_core_t *, uint64_t, uint64_t);
 int gnb_ext_probe_allow_full_detect(struct _gnb_core_t *);
 int gnb_ext_probe_consume_budget(struct _gnb_core_t *, uint64_t);
@@ -18,6 +22,7 @@ int gnb_ext_probe_consume_budget(struct _gnb_core_t *, uint64_t);
 struct _gnb_node_t;
 struct _gnb_address_t;
 #ifdef GNB_NO_PROBE
+#define gnb_ext_probe_reply(c,p,a,s,w) 1
 #define gnb_ext_probe_pong(c,n,t) ((void)0)
 #define gnb_ext_probe_use_fwd(c,n,f) 0
 #define gnb_ext_probe_denied(c,id) ((void)0)
@@ -29,6 +34,7 @@ struct _gnb_address_t;
 #define gnb_ext_probe_due(c,addr) 0
 #define gnb_ext_probe_confirm(c) 0
 #else
+int gnb_ext_probe_reply(struct _gnb_core_t *, uint64_t, const struct _gnb_address_t *, uint64_t, uint64_t);
 void gnb_ext_probe_pong(struct _gnb_core_t *, struct _gnb_node_t *, uint64_t);
 int gnb_ext_probe_use_fwd(struct _gnb_core_t *, struct _gnb_node_t *, struct _gnb_node_t *);
 void gnb_ext_probe_denied(struct _gnb_core_t *, uint64_t);

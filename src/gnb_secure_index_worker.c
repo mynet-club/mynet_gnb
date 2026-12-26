@@ -211,7 +211,7 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
 }
 
 /*crypto and sign*/
-static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_address_t *in_address, gnb_uuid_t dst_uuid64, unsigned char agr0, size_t wire_size){
+static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_address_t *in_address, gnb_uuid_t dst_uuid64, unsigned char agr0, size_t wire_size, uint64_t stamp){
     if ( 0 == in_address->port ) {
         return;
     }
@@ -248,7 +248,9 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
     memcpy(wire + signed_size + ED25519_SIGN_SIZE, &sender, sizeof(sender));
     gnb_path_lock(gnb_core->utc_policy);
     if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE &&
-        gnb_ext_probe_consume_budget(gnb_core, dst_uuid64))
+        (agr0 == 'e' && stamp ?
+         gnb_ext_probe_reply(gnb_core, dst_uuid64, in_address, stamp, index_worker_ctx->now_time_usec) :
+         gnb_ext_probe_consume_budget(gnb_core, dst_uuid64)))
         gnb_send_to_address(gnb_core, &address_st, index_worker_ctx->index_frame_payload);
     gnb_path_unlock(gnb_core->utc_policy);
 }
@@ -419,7 +421,7 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     if ( PUSH_ADDR_ACTION_CONNECT == push_addr_frame->data.arg0 ) {
         for( i=0; i<dst_address6_list->num; i++ ) {
-            send_detect_addr_frame_arg(gnb_core->index_worker, &dst_address6_list->array[i], nodeid,'d', sizeof(detect_addr_frame_t));
+            send_detect_addr_frame_arg(gnb_core->index_worker, &dst_address6_list->array[i], nodeid,'d', sizeof(detect_addr_frame_t), 0);
         }
     }
     //下面是处理 ipv4
@@ -496,10 +498,11 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
             continue;
         }
         //自身的频率限制
-        if ( (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC ) {
+        if (!gnb_ext_probe_first_request(gnb_core, node->uuid64) &&
+            (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC) {
             continue;
         }
-        if (!gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) continue;
+        if (!gnb_ext_probe_discovery(gnb_core, node->uuid64)) continue;
         if (!gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, node->uuid64) &&
             node->detect_count < GNB_NODE_MAX_DETECT_TIMES) {
             detect_node_addr(gnb_index_worker, node);
@@ -721,7 +724,8 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     address->ts_sec = index_worker_ctx->now_time_sec;
     gnb_address_list_update(dynamic_address_list, address);
     if ( 'e' != detect_addr_frame->data.arg0 ) {
-        send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e', wire_size);
+        send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e', wire_size,
+            detect_addr_frame->data.arg0 == 'd' ? gnb_ntohll(detect_addr_frame->data.src_ts_usec) : 0);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "ECHO DETECT -> node[%llu] idx[%u]%s\n",
                  src_uuid64,
                  address->socket_idx,

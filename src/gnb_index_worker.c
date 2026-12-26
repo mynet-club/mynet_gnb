@@ -400,7 +400,7 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
         if ( (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC ) {
             continue;
         }
-        if (!gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) continue;
+        if (!gnb_ext_probe_discovery(gnb_core, node->uuid64)) continue;
         if ( node->detect_count < GNB_NODE_MAX_DETECT_TIMES ) {
             detect_node_addr(gnb_index_worker, node);
         }
