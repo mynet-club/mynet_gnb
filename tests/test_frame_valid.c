@@ -35,6 +35,14 @@ static void frame_lengths(void) {
 
 int main(void) {
     frame_lengths();
+    unsigned char detect[4 + GNB_DETECT_169_SIZE + 1] = {0, 0, GNB_PAYLOAD_TYPE_INDEX, PAYLOAD_SUB_TYPE_DETECT_ADDR};
+    for (size_t size = sizeof(detect_addr_frame_t); size <= GNB_DETECT_169_SIZE + 1; ++size) {
+        uint16_t len = htons(size + 4);
+        memcpy(detect, &len, 2);
+        assert(gnb_frame_valid(detect, size + 4) ==
+               (size == sizeof(detect_addr_frame_t) || size == GNB_DETECT_169_SIZE));
+    }
+    assert(gnb_detect_signed_size(GNB_DETECT_169_SIZE) + ED25519_SIGN_SIZE + sizeof(gnb_uuid_t) == GNB_DETECT_169_SIZE);
     unsigned char b[18] = {0, 18, GNB_PAYLOAD_TYPE_UR0};
     b[15] = 4;
     assert(gnb_frame_valid(b, sizeof b));

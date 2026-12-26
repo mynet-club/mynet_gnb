@@ -211,7 +211,7 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
 }
 
 /*crypto and sign*/
-static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_address_t *in_address, gnb_uuid_t dst_uuid64, unsigned char agr0){
+static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_address_t *in_address, gnb_uuid_t dst_uuid64, unsigned char agr0, size_t wire_size){
     if ( 0 == in_address->port ) {
         return;
     }
@@ -222,10 +222,14 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
     index_worker_ctx_t *index_worker_ctx = gnb_index_worker->ctx;
     gnb_core_t *gnb_core = index_worker_ctx->gnb_core;
     if (gnb_utc_action(gnb_core, dst_uuid64) != GNB_UTC_NATIVE) return;
+    if (!gnb_detect_size_valid(wire_size) ||
+        wire_size + GNB_PAYLOAD16_HEAD_SIZE > gnb_core->conf->payload_block_size) return;
+    size_t signed_size = gnb_detect_signed_size(wire_size);
+    unsigned char *wire = (unsigned char *)index_worker_ctx->index_frame_payload->data;
     index_worker_ctx->index_frame_payload->sub_type = PAYLOAD_SUB_TYPE_DETECT_ADDR;
-    gnb_payload16_set_data_len( index_worker_ctx->index_frame_payload,  sizeof(detect_addr_frame_t) );
+    gnb_payload16_set_data_len( index_worker_ctx->index_frame_payload,  wire_size );
     detect_addr_frame_t *detect_addr_frame = (detect_addr_frame_t *)index_worker_ctx->index_frame_payload->data;
-    memset(detect_addr_frame, 0, sizeof(detect_addr_frame_t));
+    memset(wire, 0, wire_size);
     detect_addr_frame->data.arg0 = agr0;
     memcpy(detect_addr_frame->data.src_key512, gnb_core->local_node->key512, 64);
     detect_addr_frame->data.src_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
@@ -238,9 +242,10 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "SEND DETECT ADDR dst=%llu nodeid not found!\n", dst_uuid64);
         return;
     }
-    xor_crypto(dst_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
-    ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
-    detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
+    xor_crypto(dst_node->crypto_key, wire, signed_size);
+    ed25519_sign(wire + signed_size, wire, signed_size, gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
+    gnb_uuid_t sender = gnb_htonll(gnb_core->local_node->uuid64);
+    memcpy(wire + signed_size + ED25519_SIGN_SIZE, &sender, sizeof(sender));
     gnb_path_lock(gnb_core->utc_policy);
     if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE &&
         gnb_ext_probe_consume_budget(gnb_core, dst_uuid64))
@@ -414,7 +419,7 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     }
     if ( PUSH_ADDR_ACTION_CONNECT == push_addr_frame->data.arg0 ) {
         for( i=0; i<dst_address6_list->num; i++ ) {
-            send_detect_addr_frame_arg(gnb_core->index_worker, &dst_address6_list->array[i], nodeid,'d');
+            send_detect_addr_frame_arg(gnb_core->index_worker, &dst_address6_list->array[i], nodeid,'d', sizeof(detect_addr_frame_t));
         }
     }
     //下面是处理 ipv4
@@ -593,14 +598,17 @@ static void handle_echo_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
 
 /*verify and decrypto*/
 static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_worker_in_data) {
-    if ( GNB_PAYLOAD16_DATA_SIZE(&index_worker_in_data->payload_st) < sizeof(detect_addr_frame_t) ) {
-        return;
-    }
+    size_t wire_size = GNB_PAYLOAD16_DATA_SIZE(&index_worker_in_data->payload_st);
+    if (!gnb_detect_size_valid(wire_size)) return;
+    size_t signed_size = gnb_detect_signed_size(wire_size);
+    unsigned char *wire = (unsigned char *)index_worker_in_data->payload_st.data;
     gnb_address_list_t *dynamic_address_list;
     index_worker_ctx_t *index_worker_ctx = gnb_core->index_worker->ctx;
     detect_addr_frame_t *detect_addr_frame = (detect_addr_frame_t *)&index_worker_in_data->payload_st.data;
     gnb_sockaddress_t *sockaddress = &index_worker_in_data->node_addr_st;
-    gnb_uuid_t node_uuid64 = gnb_ntohll(detect_addr_frame->node_uuid64);
+    gnb_uuid_t sender;
+    memcpy(&sender, wire + signed_size + ED25519_SIGN_SIZE, sizeof(sender));
+    gnb_uuid_t node_uuid64 = gnb_ntohll(sender);
     gnb_node_t *src_node;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
     src_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, node_uuid64);
@@ -611,14 +619,14 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
         );
         return;
     }
-    if ( !ed25519_verify(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), src_node->public_key) ) {
+    if ( !ed25519_verify(wire + signed_size, wire, signed_size, src_node->public_key) ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "111111 handle_detect_addr_frame error invalid signature src=%llu %s\n",
                  node_uuid64,
                  gnb_sockaddress_port_str(sockaddress,address_string1,gnb_core->conf->addr_secure)
         );
         return;
     }
-    xor_crypto(src_node->crypto_key, (unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data));
+    xor_crypto(src_node->crypto_key, wire, signed_size);
     gnb_uuid_t src_uuid64 = gnb_ntohll(detect_addr_frame->data.src_uuid64);
     if (gnb_utc_action(gnb_core, src_uuid64) != GNB_UTC_NATIVE) return;
     gnb_uuid_t dst_uuid64 = gnb_ntohll(detect_addr_frame->data.dst_uuid64);
@@ -713,7 +721,7 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     address->ts_sec = index_worker_ctx->now_time_sec;
     gnb_address_list_update(dynamic_address_list, address);
     if ( 'e' != detect_addr_frame->data.arg0 ) {
-        send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e');
+        send_detect_addr_frame_arg(gnb_core->index_worker, address,  src_uuid64, 'e', wire_size);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "ECHO DETECT -> node[%llu] idx[%u]%s\n",
                  src_uuid64,
                  address->socket_idx,
