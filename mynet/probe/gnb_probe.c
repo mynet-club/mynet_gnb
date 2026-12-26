@@ -15,7 +15,8 @@ struct job {
     gnb_node_t *node;
     gnb_address_t candidate;
     uint64_t ticket, due, end, forget;
-    unsigned remaining, packets, confirm, late;
+    unsigned remaining, packets, confirm, late, reserve;
+    uint64_t first_target, latest_target;
     uint64_t last_reply, confirm_until;
 };
 struct demand { uint64_t peer, last; };
@@ -478,7 +479,27 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
     if (pair && pair->ticket == id) {
         for (unsigned i = 0; i < MAX_JOBS; i++) {
             struct job *j = &p->jobs[i];
-            if (j->ticket == id) { slot = NULL; break; }
+            if (j->ticket == id) {
+                /* A one-way initiator may get its grant a heartbeat before
+                 * the listener. Spend the reserved sends only on a later
+                 * signed PUSH, never renew the ticket or its packet budget. */
+                if (j->node == node && j->reserve && now < j->forget &&
+                    target > j->latest_target) {
+                    /* Remember PUSHes seen during the first burst too. */
+                    j->latest_target = target;
+                    if (j->remaining || target <= j->first_target + 1000000) {
+                        slot = NULL;
+                        break;
+                    }
+                    j->candidate = *addr;
+                    j->due = now + (target > wall ? target - wall : 0);
+                    j->end = j->due + 2500000;
+                    j->remaining = j->reserve;
+                    j->reserve = 0;
+                }
+                slot = NULL;
+                break;
+            }
             if (!slot && now >= j->forget) slot = j;
         }
     }
@@ -494,7 +515,13 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
          * the initiator in bit 1 (0 = smaller node, 1 = larger node).
          * The listener still has a job to budget authenticated replies. */
         int larger = c->local_node->uuid64 > node->uuid64;
-        slot->remaining = ((id & 1) || larger == !!(id & 2)) ? 6 : 0;
+        slot->first_target = slot->latest_target = target;
+        if (id & 1) {
+            slot->remaining = 6;
+        } else if (larger == !!(id & 2)) {
+            slot->remaining = 4;
+            slot->reserve = 2;
+        }
     }
     pthread_mutex_unlock(&lock);
 }
