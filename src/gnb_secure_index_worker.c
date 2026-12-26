@@ -489,7 +489,8 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
             continue;
         }
         //自身的频率限制
-        if (!gnb_ext_probe_first_request(gnb_core, node->uuid64) &&
+        if ((ordinary_peer(index_worker_ctx, node->uuid64) ||
+             !gnb_ext_probe_first_request(gnb_core, node->uuid64)) &&
             (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC) {
             continue;
         }

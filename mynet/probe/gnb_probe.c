@@ -35,7 +35,7 @@ struct gnb_probe {
     struct path_check checks[MAX_JOBS];
     unsigned cursor;
     int additive;
-    struct { uint64_t peer, ticket, until; } requested[MAX_JOBS];
+    struct { uint64_t peer, ticket, until, retry; } requested[MAX_JOBS];
     struct mapping current, previous;
     uint64_t denied_pair, last_sample;
     char path[PATH_MAX], need_path[PATH_MAX];
@@ -196,15 +196,27 @@ int gnb_ext_probe_discovery(gnb_core_t *c, uint64_t peer) {
 /* A normal REQUEST must never delay the first signed request for a new ticket. */
 int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
     struct gnb_probe *p = c->probe;
-    if (!p || !p->additive) return 0;
+    if (!p) return 0;
     pthread_mutex_lock(&lock);
     uint64_t now = now_us();
     struct pair *pair = lookup(p, c->local_node->uuid64, peer, now);
     unsigned free_slot = MAX_JOBS;
+    int retry = 0;
     if (pair && pair->ticket) {
         for (unsigned i = 0; i < MAX_JOBS; i++) {
             if (p->requested[i].peer == peer) {
-                free_slot = p->requested[i].ticket == pair->ticket ? MAX_JOBS : i;
+                free_slot = MAX_JOBS;
+                if (p->requested[i].ticket != pair->ticket) {
+                    free_slot = i;
+                } else if (p->requested[i].retry && now >= p->requested[i].retry) {
+                    /* UDP REQUEST may precede POST. One repair before the
+                     * normal 39s interval, only while still authorized and
+                     * without a verified PUSH. Never restart a job. */
+                    p->requested[i].retry = 0;
+                    retry = 1;
+                    for (unsigned j = 0; j < MAX_JOBS; j++)
+                        if (p->jobs[j].ticket == pair->ticket) retry = 0;
+                }
                 break;
             }
             if (now >= p->requested[i].until) free_slot = i;
@@ -213,10 +225,11 @@ int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
             p->requested[free_slot].peer = peer;
             p->requested[free_slot].ticket = pair->ticket;
             p->requested[free_slot].until = now + 90000000;
+            p->requested[free_slot].retry = now + 2000000;
         }
     }
     pthread_mutex_unlock(&lock);
-    return free_slot < MAX_JOBS;
+    return retry || free_slot < MAX_JOBS;
 }
 
 int gnb_ext_probe_allow_full_detect(gnb_core_t *c) { return !c->probe; }
