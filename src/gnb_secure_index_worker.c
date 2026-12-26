@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "gnb.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_utc.h"
 #include "gnb_node.h"
 #include "gnb_worker.h"
@@ -81,6 +82,7 @@ static void send_post_addr_frame(gnb_worker_t *gnb_index_worker) {
     snprintf(post_addr_frame->data.text,32,"[%llu]POST ADDR",gnb_core->local_node->uuid64);
     post_addr_frame->node_uuid64 = post_addr_frame->data.src_uuid64;
     memcpy(index_worker_ctx->payload_buffer, (const unsigned char *)&post_addr_frame->data, sizeof(struct post_addr_frame_data));
+    gnb_ext_probe_round(gnb_core, index_worker_ctx->now_time_sec);
     for ( i=0; i<gnb_core->index_node_ring.num; i++ ) {
         xor_crypto_copy(gnb_core->index_node_ring.nodes[i]->crypto_key, (unsigned char *)&post_addr_frame->data, index_worker_ctx->payload_buffer, sizeof(struct post_addr_frame_data));
         ed25519_sign(post_addr_frame->src_sign, (const unsigned char *)&post_addr_frame->data, sizeof(struct post_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
@@ -181,7 +183,7 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
     if ( AF_INET != address_st.type ) {
         return;
     }
-    if ( 0==gnb_core->conf->port_detect_range ) {
+    if (!gnb_ext_probe_allow_full_detect(gnb_core) || 0==gnb_core->conf->port_detect_range ) {
         return;
     }
     GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "send DETECT %u ==> %llu address %s port range[%d]\n",
@@ -240,7 +242,8 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
     ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
     detect_addr_frame->node_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
     gnb_path_lock(gnb_core->utc_policy);
-    if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE)
+    if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE &&
+        gnb_ext_probe_consume_budget(gnb_core, dst_uuid64))
         gnb_send_to_address(gnb_core, &address_st, index_worker_ctx->index_frame_payload);
     gnb_path_unlock(gnb_core->utc_policy);
 }
@@ -350,6 +353,26 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
                  gnb_get_hex_string128(node->key512,gnb_hex256_str1),
                  gnb_get_hex_string128(push_addr_frame->data.node_key,gnb_hex256_str2)
         );
+        return;
+    }
+    uint64_t ticket = gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, nodeid);
+    if (ticket || (gnb_core->conf->safe_index && push_addr_frame->data.arg2 == 'P' &&
+                   !gnb_ext_probe_allow_full_detect(gnb_core))) {
+        if (!ticket || push_addr_frame->data.arg2 != 'P' ||
+            ticket != gnb_ntohll(push_addr_frame->data.src_ts_usec) ||
+            push_addr_frame->data.arg0 != PUSH_ADDR_ACTION_CONNECT) return;
+        gnb_address_t candidate = {0};
+        if (push_addr_frame->data.port4_a) {
+            candidate.type = AF_INET;
+            candidate.port = push_addr_frame->data.port4_a;
+            memcpy(&candidate.address.addr4, push_addr_frame->data.addr4_a, 4);
+        } else if (push_addr_frame->data.port6_a) {
+            candidate.type = AF_INET6;
+            candidate.port = push_addr_frame->data.port6_a;
+            memcpy(&candidate.address.addr6, push_addr_frame->data.addr6_a, 16);
+        }
+        gnb_ext_probe_enqueue(gnb_core, node, ticket, gnb_ntohll(push_addr_frame->data.idx_ts_usec),
+                              index_worker_ctx->now_time_usec, &candidate);
         return;
     }
     gnb_address_list_t *dst_address6_list = alloca( sizeof(gnb_address_list_t) + sizeof(gnb_address_t)*GNB_KEY_ADDRESS_NUM );
@@ -471,7 +494,9 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
         if ( (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC ) {
             continue;
         }
-        if ( node->detect_count < GNB_NODE_MAX_DETECT_TIMES ) {
+        if (!gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) continue;
+        if (!gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, node->uuid64) &&
+            node->detect_count < GNB_NODE_MAX_DETECT_TIMES) {
             detect_node_addr(gnb_index_worker, node);
         }
         send_request_addr_frame(gnb_index_worker,node);
@@ -546,6 +571,10 @@ static void handle_echo_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
                  gnb_sockaddress_port_str(sockaddress, address_string2, gnb_core->conf->addr_secure)
         );
     } else if ( '4' == echo_addr_frame->data.addr_type ) {
+        if (sockaddress->addr_type == AF_INET && !index_worker_in_data->socket_idx)
+            gnb_ext_probe_echo(gnb_core, index_nodeid, sockaddress->addr.in.sin_addr.s_addr,
+                echo_addr_frame->data.addr, ntohs(echo_addr_frame->data.port),
+                gnb_ntohll(echo_addr_frame->data.src_ts_usec), index_worker_ctx->now_time_sec);
         memcpy(&gnb_core->local_node->udp_sockaddr4.sin_addr, &echo_addr_frame->data.addr, 4);
         gnb_core->local_node->udp_sockaddr4.sin_port = echo_addr_frame->data.port;
         GNB_LOG3(gnb_core->log,GNB_LOG_ID_INDEX_WORKER,"get echo address %s:%d from index %s\n",
@@ -744,6 +773,12 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&index_worker_ctx->now_time_sec, &index_worker_ctx->now_time_usec);
         handle_recv_queue(gnb_core);
+#ifndef GNB_NO_PROBE
+        gnb_address_t candidate;
+        uint64_t peer;
+        while ((peer = gnb_ext_probe_due(gnb_core, &candidate)) != 0)
+            send_detect_addr_frame(gnb_index_worker, &candidate, peer);
+#endif
         if ( 0 ==gnb_core->index_address_ring.address_list->num ) {
             goto next;
         }

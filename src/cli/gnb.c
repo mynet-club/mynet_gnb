@@ -477,6 +477,9 @@ void show_description() {
     printf("\n");
     printf("%s\n", GNB_BUILD_STRING);
     printf("Features:");
+#ifndef GNB_NO_PROBE
+    printf(" probe-v1 probe-v2");
+#endif
 #ifndef GNB_NO_PROXY
     printf(" proxy");
 #endif

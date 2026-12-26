@@ -47,7 +47,7 @@ $(OUT)/test_utc_%: test_utc_%.c $(UTC_SRCS) $(UTC_HDRS) | $(OUT)
 	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -I../src -I../libs $< $(UTC_SRCS) -pthread -o $@
 
 $(OUT)/test_extensions: test_extensions.c ../mynet/integration/gnb_extensions.c ../mynet/integration/gnb_extensions.h ../mynet/proxy/gnb_proxy.h $(UTC_SRCS) $(UTC_HDRS) | $(OUT)
-	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -DGNB_ANDROID_BUILD=1 -I../src -I../libs $< ../mynet/integration/gnb_extensions.c $(UTC_SRCS) -pthread -o $@
+	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -DGNB_NO_PROBE -DGNB_ANDROID_BUILD=1 -I../src -I../libs $< ../mynet/integration/gnb_extensions.c $(UTC_SRCS) -pthread -o $@
 
 $(OUT)/test_android_driver: test_android_driver.c $(ANDROID)/gnb_drv_android.c $(ANDROID)/gnb_android.h ../src/gnb.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(GNB_HEADER_FLAGS) -I../src -I../libs -I$(ANDROID) $< $(ANDROID)/gnb_drv_android.c -o $@
@@ -93,7 +93,7 @@ clean:
 FORWARD_SRCS := $(addprefix ../src/gnb_,node.c primary_worker.c unified_forwarding.c \
                 address.c payload16.c hash32.c alloc.c log.c time.c) ../libs/hash/murmurhash.c
 FORWARD_HDRS := $(UTC_HDRS) $(wildcard ../src/*.h ../mynet/integration/*.h ../mynet/proxy/*.h)
-FORWARD_FLAGS := $(PRODUCT_FLAGS) -std=gnu11 -I../src -I../libs -DNO_GZIP=1
+FORWARD_FLAGS := $(PRODUCT_FLAGS) -DGNB_NO_PROBE -std=gnu11 -I../src -I../libs -DNO_GZIP=1
 ifeq ($(shell uname -s),Darwin)
 FORWARD_LD := -Wl,-dead_strip
 else

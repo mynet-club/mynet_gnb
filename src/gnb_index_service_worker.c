@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "gnb.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_node.h"
 #include "gnb_worker.h"
 #include "gnb_ring_buffer_fixed.h"
@@ -310,6 +311,8 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         );
         return;
     }
+    if (!gnb_ext_probe_pair(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
+    if (gnb_ext_probe_ticket(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
     unsigned char attachment = 'a';
     if ( 'g' == request_addr_frame->data.arg0 ) {
         if ( 'a' == request_addr_frame->data.arg1 ) {

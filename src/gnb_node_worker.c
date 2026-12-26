@@ -32,6 +32,7 @@
 
 #include "gnb.h"
 #include "gnb_utc.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_time.h"
 #include "gnb_keys.h"
 #include "gnb_node.h"
@@ -190,6 +191,14 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     gnb_utc_action_t action = gnb_utc_action(gnb_core, node->uuid64);
     if (action == GNB_UTC_BLOCK) return;
     if (action == GNB_UTC_NATIVE) {
+        /* Keep live paths and infrastructure heartbeats. A stale endpoint
+         * alone must not restart discovery after its grant has expired. */
+        if (!(node->type & (GNB_NODE_TYPE_IDX | GNB_NODE_TYPE_FWD | GNB_NODE_TYPE_RELAY)) &&
+            /* STATIC aliases PONG in 1.7.0; require a measured round trip. */
+            !((node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) && node->addr4_ping_latency_usec > 0) &&
+            !((node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && node->addr6_ping_latency_usec > 0) &&
+            !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64) &&
+            !gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) return;
         if (INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
             !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))) return;
         if (node->udp_addr_status == GNB_NODE_STATUS_UNREACHABL &&
@@ -487,6 +496,11 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
     }
 
+    if (action == GNB_UTC_NATIVE && !gnb_core->conf->lite_mode &&
+        node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG &&
+        dst_ts_usec && dst_ts_usec == src_node->ping_ts_usec &&
+        dst_ts_usec <= node_worker_ctx->now_time_usec)
+        gnb_ext_probe_pong(gnb_core, src_node, dst_ts_usec);
     //处理附件
     gnb_payload16_t *payload_attachment = (gnb_payload16_t *)node_pong_frame->data.attachment;
     node_attachment_tun_sockaddress_t *attachment_tun_sockaddress;
@@ -667,6 +681,15 @@ static void* thread_worker_func( void *data ) {
         gnb_worker_sync_time(&node_worker_ctx->now_time_sec, &node_worker_ctx->now_time_usec);
         update_node_crypto_key(gnb_core, node_worker_ctx->now_time_sec);
         handle_recv_queue(gnb_core);
+#ifndef GNB_NO_PROBE
+        gnb_node_t *confirmed = gnb_ext_probe_confirm(gnb_core);
+        if (confirmed) {
+            gnb_path_lock(gnb_core->utc_policy);
+            if (gnb_utc_action(gnb_core, confirmed->uuid64) == GNB_UTC_NATIVE)
+                send_ping_frame(gnb_core, confirmed);
+            gnb_path_unlock(gnb_core->utc_policy);
+        }
+#endif
         //每经过一个时间间隔就检查一次各节点的状态
         int requested = 0;
         if (gnb_core->utc_policy) {

@@ -34,6 +34,7 @@
 #include "gnb.h"
 #include "gnb_utc.h"
 #include "gnb_node.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_worker.h"
 #include "gnb_time.h"
 #include "gnb_binary.h"
@@ -163,6 +164,7 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
         if ( gnb_core->local_node->uuid64 == node->uuid64 ) {
             continue;
         }
+        if (!gnb_ext_probe_allow_full_detect(gnb_core)) continue;
         //如果本地节点带有 GNB_NODE_TYPE_SLIENCE 属性 将只探测带有 GNB_NODE_TYPE_FWD 属性的节点的地址
         if ( (gnb_core->local_node->type & GNB_NODE_TYPE_SLIENCE) && !(node->type & GNB_NODE_TYPE_FWD) ) {
             GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] node type is SLIENCE and not FWD\n", gnb_core->local_node->uuid64, node->uuid64);

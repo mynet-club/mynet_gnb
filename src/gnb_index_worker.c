@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "gnb.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_utc.h"
 #include "gnb_node.h"
 #include "gnb_worker.h"
@@ -158,7 +159,7 @@ static void send_detect_addr_frame(gnb_worker_t *gnb_index_worker, gnb_address_t
     if ( AF_INET != address_st.type ) {
         return;
     }
-    if ( 0==gnb_core->conf->port_detect_range ) {
+    if (!gnb_ext_probe_allow_full_detect(gnb_core) || 0==gnb_core->conf->port_detect_range ) {
         return;
     }
     GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "send DETECT %llu ==> %llu address %s port range[%d]\n",
@@ -210,7 +211,8 @@ static void send_detect_addr_frame_arg(gnb_worker_t *gnb_index_worker, gnb_addre
         ed25519_sign(detect_addr_frame->src_sign, (const unsigned char *)&detect_addr_frame->data, sizeof(struct detect_addr_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
     }
     gnb_path_lock(gnb_core->utc_policy);
-    if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE)
+    if (gnb_utc_action(gnb_core, dst_uuid64) == GNB_UTC_NATIVE &&
+        gnb_ext_probe_consume_budget(gnb_core, dst_uuid64))
         gnb_send_to_address(gnb_core, &address_st, index_worker_ctx->index_frame_payload);
     gnb_path_unlock(gnb_core->utc_policy);
 }
@@ -394,6 +396,7 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
         if ( (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC ) {
             continue;
         }
+        if (!gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) continue;
         if ( node->detect_count < GNB_NODE_MAX_DETECT_TIMES ) {
             detect_node_addr(gnb_index_worker, node);
         }

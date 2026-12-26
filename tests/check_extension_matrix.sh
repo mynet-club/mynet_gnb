@@ -15,9 +15,10 @@ cd "$work"
 find src libs mynet -name '*.o' -delete
 
 # Toggle both ways without cleaning. Last build checks product defaults.
+for probe in 0 1; do
 for pair in 00 10 01 11; do
-    set -- "WITH_PROXY=${pair%?}" "WITH_UTC=${pair#?}"
-    if [ "$pair" = 11 ]; then set --; fi
+    set -- "WITH_PROBE=$probe" "WITH_PROXY=${pair%?}" "WITH_UTC=${pair#?}"
+    if [ "$pair$probe" = 111 ]; then set --; fi
     # A disabled extension must not pull any implementation into the link.
     make -j4 -f "Makefile.$platform" -f tests/extension_matrix.mk "$@" gnb matrix_probe >build.log 2>&1 ||
         { tail -30 build.log >&2; exit 1; }
@@ -25,12 +26,17 @@ for pair in 00 10 01 11; do
     case "$pair:$link" in
         0?:*mynet/proxy/*|?0:*mynet/utc/*) echo "Unexpected extension in link" >&2; exit 1 ;;
     esac
+    if [ "$probe" = 0 ]; then
+        case "$link" in *mynet/probe/*) echo "Unexpected Probe in link" >&2; exit 1 ;; esac
+    fi
     expected='Features:'
+    if [ "$probe" = 1 ]; then expected="$expected probe-v1 probe-v2"; fi
     if [ "${pair%?}" = 1 ]; then expected="$expected proxy"; fi
     if [ "${pair#?}" = 1 ]; then expected="$expected utc-conf utc-conf-v1 utc-state-dir-v1"; fi
     ./gnb --version | grep -Fx "$expected"
-    mkdir "$pair"
-    printf 'role client\nproxy on\n[default]\nexit 1001 w=10\n' >"$pair/proxy.conf"
-    (cd "$pair" && ../matrix_probe) 2>probe.log || { cat probe.log >&2; exit 1; }
-    echo "PASS Proxy=${pair%?} UTC=${pair#?}"
+    mkdir "$pair$probe"
+    printf 'role client\nproxy on\n[default]\nexit 1001 w=10\n' >"$pair$probe/proxy.conf"
+    (cd "$pair$probe" && ../matrix_probe) 2>probe.log || { cat probe.log >&2; exit 1; }
+    echo "PASS Probe=$probe Proxy=${pair%?} UTC=${pair#?}"
+done
 done

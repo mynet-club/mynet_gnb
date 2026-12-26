@@ -1,4 +1,5 @@
 #pragma once
+#include "gnb_probe_hooks.h"
 #include <stdint.h>
 
 struct _gnb_core_t;

@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "gnb.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_node.h"
 #include "gnb_worker.h"
 #include "gnb_ring_buffer_fixed.h"
@@ -297,6 +298,13 @@ static void send_push_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigne
 
 finish_fill_address:
     push_addr_frame->data.arg0 = action;
+    uint64_t ticket = gnb_ext_probe_ticket(gnb_core, src_key_address->uuid64, dst_key_address->uuid64);
+    if (ticket) {
+        /* Both directions use the same signed rendezvous time. */
+        push_addr_frame->data.arg2 = 'P';
+        push_addr_frame->data.src_ts_usec = gnb_htonll(ticket);
+        push_addr_frame->data.idx_ts_usec = gnb_htonll(index_service_worker_ctx->now_time_usec + 500000);
+    }
     if ( 'a' == attachment ) {
         memcpy(push_addr_frame->data.attachment, src_key_address->attachmenta, INDEX_ATTACHMENT_SIZE);
     } else if ( 'b' == attachment ) {
@@ -407,6 +415,7 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         );
         return;
     }
+    if (!gnb_ext_probe_pair(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
     unsigned char attachment = 'a';
     if ( 'g' == request_addr_frame->data.arg0 ) {
         if ( 'a' == request_addr_frame->data.arg1 ) {

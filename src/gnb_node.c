@@ -16,6 +16,8 @@
 */
 
 #include "gnb_node.h"
+#include "gnb_probe_hooks.h"
+#include <errno.h>
 #include <limits.h>
 #include <stddef.h>
 #include <time.h>
@@ -511,6 +513,7 @@ void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *a
                 return;
             }
 #endif
+            if (peer && !gnb_ext_probe_consume_budget(gnb_core, peer)) return;
             /* Do not hold the policy lock across probe pacing sleeps. */
             gnb_path_lock(gnb_core->utc_policy);
             if (peer && gnb_utc_action(gnb_core, peer) != GNB_UTC_NATIVE) {
@@ -535,6 +538,7 @@ void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *a
                 return;
             }
 #endif
+            if (peer && !gnb_ext_probe_consume_budget(gnb_core, peer)) return;
             /* Do not hold the policy lock across probe pacing sleeps. */
             gnb_path_lock(gnb_core->utc_policy);
             if (peer && gnb_utc_action(gnb_core, peer) != GNB_UTC_NATIVE) {
@@ -729,7 +733,16 @@ static int gnb_send_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_p
     int i;
     if ( (GNB_ADDR_TYPE_IPV4 & addr_type_bits) && (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && INADDR_ANY != node->udp_sockaddr4.sin_addr.s_addr ) {
         for (i=0; i<gnb_core->conf->udp4_socket_num; i++) {
-            sendto(gnb_core->udp_ipv4_sockets[ i ], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+            int sent = sendto(gnb_core->udp_ipv4_sockets[ i ], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+            if (sent < 0 && !i && payload->type == GNB_PAYLOAD_TYPE_INDEX &&
+                payload->sub_type == PAYLOAD_SUB_TYPE_POST_ADDR) {
+#ifdef _WIN32
+                if (WSAGetLastError() == WSAEACCES)
+#else
+                if (errno == EPERM || errno == EACCES)
+#endif
+                    gnb_ext_probe_denied(gnb_core, node->uuid64);
+            }
         }
     }
     if ( GNB_ADDR_TYPE_IPV4 == gnb_core->conf->udp_socket_type ) {

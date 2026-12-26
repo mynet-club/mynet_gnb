@@ -16,6 +16,7 @@
 */
 
 #include "gnb.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_utc.h"
 #include "gnb_pf.h"
 #include "gnb_node.h"
@@ -151,6 +152,7 @@ handle_ip_frame:
     route_frame_head->dst_uuid64 = gnb_htonll(pf_ctx->dst_node->uuid64);
     pf_ctx->src_uuid64 = gnb_core->local_node->uuid64;
     pf_ctx->dst_uuid64 = pf_ctx->dst_node->uuid64;
+    gnb_ext_probe_need(gnb_core, pf_ctx->dst_node);
     //把 ip frame 和 size，保存在ctx中，供后面的模块使用
     pf_ctx->ip_frame = pf_ctx->fwd_payload->data + sizeof(gnb_route_frame_head_t);
     pf_ctx->ip_frame_size = gnb_payload16_data_len(pf_ctx->fwd_payload) - sizeof(gnb_route_frame_head_t);
@@ -201,6 +203,8 @@ static int pf_tun_route_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
         ret = GNB_PF_NEXT;
         goto handle_relay;
     }
+    if (gnb_ext_probe_use_fwd(gnb_core, pf_ctx->dst_node, gnb_core->select_fwd_node))
+        goto forward_standard;
     //设置了 direct_forward 且 dst_node 状态是激活状态，fwd_node 就是 dst_node
     if ( (pf_ctx->dst_node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) || (pf_ctx->dst_node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) ) {
         pf_ctx->fwd_node = pf_ctx->dst_node;
@@ -216,6 +220,7 @@ static int pf_tun_route_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
         ret = GNB_PF_DROP;
         goto handle_relay;
     }
+forward_standard:
     if ( (gnb_core->select_fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) || (gnb_core->select_fwd_node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) ) {
         pf_ctx->fwd_node = gnb_core->select_fwd_node;
         pf_ctx->fwd_payload->sub_type |= GNB_PAYLOAD_SUB_TYPE_IPFRAME_STD;

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -39,9 +40,78 @@ int main(void) {
     candidate.tun_addr4.s_addr = htonl(0x0a000001);
     candidate.udp_addr_status = GNB_NODE_STATUS_IPV4_PONG;
     core.heap = gnb_heap_create(256);
+    assert(gnb_ext_probe_allow_full_detect(&core));
+    FILE *marker = fopen("probe.enabled", "w");
+    assert(marker && !fclose(marker));
+    FILE *lease = fopen("probe.policy", "w");
+    assert(lease && fprintf(lease, "probe-v1 %lld 1\n7 42\n", (long long)time(NULL) + 5) > 0);
+    assert(!fclose(lease));
+    gnb_ext_probe_init(&core, ".");
+#ifdef GNB_NO_PROBE
+    assert(gnb_ext_probe_pair(&core, 7, 99));
+    assert(gnb_ext_probe_allow_full_detect(&core));
+#else
+    assert(!gnb_ext_probe_allow_full_detect(&core));
+    assert(gnb_ext_probe_pair(&core, 42, 7));
+    assert(!gnb_ext_probe_pair(&core, 7, 99));
+    static gnb_node_t self;
+    self.uuid64 = 7;
+    core.local_node = &self;
+    assert(!gnb_ext_probe_consume_budget(&core, 99));
+    assert(gnb_ext_probe_consume_budget(&core, 42));
+    assert(gnb_ext_probe_consume_budget(&core, 42));
+    assert(!gnb_ext_probe_consume_budget(&core, 42));
+    core.local_node = NULL;
+#endif
+    assert(!remove("probe.enabled") && !remove("probe.policy"));
     core.uuid_node_map = gnb_hash32_create(core.heap, 32);
     assert(core.uuid_node_map);
     GNB_HASH32_UINT64_SET(core.uuid_node_map, candidate.uuid64, &candidate);
+#ifndef GNB_NO_PROBE
+    conf.safe_index = 1;
+    core.local_node = &self;
+    static gnb_node_t warm;
+    warm.udp_addr_status = GNB_NODE_STATUS_IPV4_PONG;
+    warm.addr4_update_ts_sec = core.now_time_sec = 100;
+    warm.addr4_ping_latency_usec = 20000;
+    assert(gnb_ext_probe_use_fwd(&core, &candidate, &warm));
+    candidate.addr4_update_ts_sec = 100;
+    candidate.addr4_ping_latency_usec = 15000;
+    assert(!gnb_ext_probe_use_fwd(&core, &candidate, &warm));
+    warm.addr4_update_ts_sec = core.now_time_sec = 176;
+    assert(gnb_ext_probe_use_fwd(&core, &candidate, &warm));
+    assert(!gnb_ext_probe_use_fwd(&core, &warm, &warm));
+    candidate.addr4_update_ts_sec = candidate.addr4_ping_latency_usec = 0;
+    /* Reverse arrival order must not reverse the observed port delta. */
+    core.udp_ipv4_sockets[0] = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in local = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    assert(!bind(core.udp_ipv4_sockets[0], (struct sockaddr *)&local, sizeof(local)));
+    warm.uuid64 = 1002;
+    core.index_node_ring.num = 2;
+    core.index_node_ring.nodes[0] = &candidate;
+    core.index_node_ring.nodes[1] = &warm;
+    uint32_t ip = htonl(0x08080808);
+    for (uint64_t t = 100; t <= 161; t += 61) {
+        gnb_ext_probe_round(&core, t);
+        gnb_ext_probe_echo(&core, 1002, 2, &ip, 4002, t * 1000000, t);
+        gnb_ext_probe_echo(&core, 1001, 1, &ip, 4000, t * 1000000, t);
+    }
+    close(core.udp_ipv4_sockets[0]);
+    core.index_node_ring.num = 0;
+    gnb_ext_probe_need(&core, &candidate);
+    struct timespec pause = {0, 550000000};
+    nanosleep(&pause, NULL);
+    gnb_ext_probe_tick(&core);
+    FILE *need = fopen("probe.need", "r");
+    unsigned long long requested = 0;
+    long long stamp = 0;
+    assert(need && fscanf(need, "need-v1 %lld @161,134744072,%*u,4000,4000,4002,4002 %llu", &stamp, &requested) == 2);
+    assert(requested == 1001 && stamp > 0);
+    assert(!fclose(need) && !remove("probe.need"));
+    assert(!gnb_ext_probe_pair(&core, 7, 42));
+    conf.safe_index = 0;
+    core.local_node = NULL;
+#endif
     gnb_node_t *exit_node = gnb_proxy_pick_flow(&core, 1, 0xc0000201, 17, 1234, 53, 0, 0);
 #ifdef GNB_NO_PROXY
     assert(!exit_node);

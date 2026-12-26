@@ -82,6 +82,9 @@ typedef union _gnb_temp_cidr_table_stack_t {
 } gnb_temp_cidr_table_stack_t;
 
 typedef struct _gnb_core_t {
+#ifndef GNB_NO_PROBE
+    struct gnb_probe *probe;
+#endif
     struct gnb_utc_service *utc_service;
     struct gnb_utc_table *utc_policy; /* optional; attach before workers start */
     gnb_heap_t *heap;

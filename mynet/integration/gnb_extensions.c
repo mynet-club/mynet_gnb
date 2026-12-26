@@ -66,6 +66,7 @@ void gnb_extensions_nodes_ready(gnb_core_t *core) {
 }
 
 void gnb_extensions_tick(gnb_core_t *core) {
+    gnb_ext_probe_tick(core);
     if (core->utc_service) gnb_utc_service_poll(core->utc_service);
 }
 
@@ -114,7 +115,10 @@ int gnb_extensions_attach(gnb_core_t *core, gnb_conf_t *conf) {
 }
 
 void gnb_extensions_nodes_ready(gnb_core_t *core) { (void)core; }
-void gnb_extensions_tick(gnb_core_t *core) { (void)core; }
+void gnb_extensions_tick(gnb_core_t *core) {
+    gnb_ext_probe_tick(core);
+    (void)core;
+}
 void gnb_extensions_detach(gnb_core_t *core, int restarting) {
     (void)core; (void)restarting;
 }

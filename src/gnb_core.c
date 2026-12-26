@@ -147,6 +147,7 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
         gnb_heap_free(heap, gnb_core); gnb_heap_release(heap); return NULL;
     }
     gnb_core->heap = heap;
+    gnb_ext_probe_init(gnb_core, conf->conf_dir);
     gnb_core->heap_lru32 = gnb_heap_create(conf->index_service_lru_size + 128);
     ctl_block_create(gnb_core, conf);
     gnb_core->conf = &gnb_core->ctl_block->conf_zone->conf_st;
@@ -370,6 +371,7 @@ gnb_core_t* gnb_core_index_service_create(gnb_conf_t *conf) {
         gnb_core->udp_ipv4_sockets[sock_idx] = -1;
     }
     gnb_core->heap = heap;
+    gnb_ext_probe_init(gnb_core, conf->conf_dir);
     gnb_core->heap_lru32 = gnb_heap_create(conf->index_service_lru_size + 128);
     ctl_block_create(gnb_core, conf);
     gnb_core->conf = &gnb_core->ctl_block->conf_zone->conf_st;

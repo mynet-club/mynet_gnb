@@ -5,6 +5,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EXTENSION_LIST
 file(STRINGS "${EXTENSION_LIST}" MYNET_SRCS)
 option(WITH_PROXY "Build MyNet Proxy" ON)
 option(WITH_UTC "Build MyNet UTC" ON)
+option(WITH_PROBE "Build MyNet Probe" ON)
+if(NOT WITH_PROBE)
+    list(FILTER MYNET_SRCS EXCLUDE REGEX "^mynet/probe/")
+endif()
 if(NOT WITH_PROXY)
     list(FILTER MYNET_SRCS EXCLUDE REGEX "^mynet/proxy/")
 endif()
@@ -108,6 +112,7 @@ target_include_directories(gnb_core PUBLIC
 )
 
 target_compile_definitions(gnb_core PUBLIC
+    $<$<NOT:$<BOOL:${WITH_PROBE}>>:GNB_NO_PROBE>
     $<$<NOT:$<BOOL:${WITH_PROXY}>>:GNB_NO_PROXY>
     $<$<NOT:$<BOOL:${WITH_UTC}>>:GNB_NO_UTC>
     GNB_ANDROID_BUILD=1
