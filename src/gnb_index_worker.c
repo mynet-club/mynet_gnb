@@ -43,15 +43,7 @@
 #include "gnb_index_frame_type.h"
 #include "ed25519/ed25519.h"
 
-typedef struct _index_worker_ctx_t {
-    gnb_core_t *gnb_core;
-    gnb_payload16_t *index_frame_payload;
-    struct timeval now_timeval;
-    uint64_t now_time_sec;
-    uint64_t now_time_usec;
-    uint64_t last_post_addr_ts_sec;
-    pthread_t thread_worker;
-} index_worker_ctx_t;
+#include "gnb_dual_index.h"
 
 static void send_post_addr_frame(gnb_worker_t *gnb_index_worker) {
     index_worker_ctx_t *index_worker_ctx = gnb_index_worker->ctx;
@@ -77,7 +69,7 @@ static void send_post_addr_frame(gnb_worker_t *gnb_index_worker) {
     //debug_text
     snprintf(post_addr_frame->data.text, 32, "[%llu]POST ADDR", gnb_core->local_node->uuid64);
     //向所有index节点post
-    gnb_send_address_list(gnb_core, gnb_core->index_address_ring.address_list, index_worker_ctx->index_frame_payload);
+    gnb_send_address_list(gnb_core, index_worker_ctx->ordinary ? index_worker_ctx->ordinary : gnb_core->index_address_ring.address_list, index_worker_ctx->index_frame_payload);
     index_worker_ctx->last_post_addr_ts_sec = index_worker_ctx->now_time_sec;
     int i;
     for ( i=0; i<gnb_core->index_address_ring.address_list->num; i++ ) {
@@ -110,7 +102,9 @@ static void send_request_addr_frame(gnb_worker_t *gnb_index_worker, gnb_node_t *
     //debug_text
     snprintf(request_addr_frame->data.text,32, "%s %llu==>%llu", "REQUEST_ADDR", gnb_core->local_node->uuid64, node->uuid64);
     gnb_address_t *address;
-    if ( GNB_MULTI_ADDRESS_TYPE_FULL != gnb_core->conf->multi_index_type ) {
+    if (index_worker_ctx->ordinary) {
+        gnb_send_address_list_through_all_sockets(gnb_core, index_worker_ctx->ordinary, index_worker_ctx->index_frame_payload, 1);
+    } else if ( GNB_MULTI_ADDRESS_TYPE_FULL != gnb_core->conf->multi_index_type ) {
         address = gnb_select_index_address(gnb_core, index_worker_ctx->now_time_sec);
         if (NULL!=address) {
             gnb_send_to_address_through_all_sockets(gnb_core, address, index_worker_ctx->index_frame_payload,1);
@@ -699,3 +693,33 @@ gnb_worker_t gnb_index_worker_mod = {
     .notify    = notify,
     .ctx       = NULL
 };
+
+void gnb_ordinary_post(gnb_worker_t *w) { send_post_addr_frame(w); }
+void gnb_ordinary_request(gnb_worker_t *w, gnb_node_t *n) { send_request_addr_frame(w,n); }
+
+int gnb_ordinary_receive(gnb_core_t *c, gnb_worker_in_data_t *in) {
+    index_worker_ctx_t *ctx = c->index_worker->ctx;
+    gnb_payload16_t *p = &in->payload_st;
+    if (!ctx->ordinary || p->type != GNB_PAYLOAD_TYPE_INDEX) return 0;
+    size_t size = GNB_PAYLOAD16_DATA_SIZE(p);
+    if (p->sub_type == PAYLOAD_SUB_TYPE_PUSH_ADDR && size == sizeof(push_addr_frame_t)) {
+        gnb_address_t from = {0};
+        if (in->node_addr_st.addr_type != AF_INET) return 0;
+        gnb_address4_set(&from, &in->node_addr_st.addr.in);
+        if (gnb_address_list_find(ctx->ordinary,&from)<0) return 0;
+        push_addr_frame_t *f = (push_addr_frame_t *)p->data;
+        if (ordinary_peer(ctx,gnb_ntohll(f->data.node_uuid64)) &&
+            gnb_ext_probe_discovery(c,gnb_ntohll(f->data.node_uuid64))) handle_index_frame(c,in);
+        return 1;
+    }
+    if (p->sub_type == PAYLOAD_SUB_TYPE_DETECT_ADDR && gnb_detect_size_valid(size)) {
+        detect_addr_frame_t *f = (detect_addr_frame_t *)p->data;
+        if (ordinary_peer(ctx,gnb_ntohll(f->data.src_uuid64)) &&
+            gnb_ext_probe_discovery(c,gnb_ntohll(f->data.src_uuid64)) &&
+            gnb_ntohll(f->data.dst_uuid64) == c->local_node->uuid64) {
+            handle_index_frame(c,in);
+            return 1;
+        }
+    }
+    return 0;
+}

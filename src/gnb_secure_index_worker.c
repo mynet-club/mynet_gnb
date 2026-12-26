@@ -44,16 +44,7 @@
 #include "ed25519/ed25519.h"
 #include "crypto/xor/xor.h"
 
-typedef struct _index_worker_ctx_t {
-    gnb_core_t *gnb_core;
-    gnb_payload16_t *index_frame_payload;
-    unsigned char payload_buffer[4096];
-    struct timeval now_timeval;
-    uint64_t now_time_sec;
-    uint64_t now_time_usec;
-    uint64_t last_post_addr_ts_sec;
-    pthread_t thread_worker;
-} index_worker_ctx_t;
+#include "gnb_dual_index.h"
 
 /*crypto and sign*/
 static void send_post_addr_frame(gnb_worker_t *gnb_index_worker) {
@@ -507,7 +498,10 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
             node->detect_count < GNB_NODE_MAX_DETECT_TIMES) {
             detect_node_addr(gnb_index_worker, node);
         }
-        send_request_addr_frame(gnb_index_worker,node);
+        if (ordinary_peer(index_worker_ctx,node->uuid64))
+            gnb_ordinary_request(gnb_index_worker,node);
+        else
+            send_request_addr_frame(gnb_index_worker,node);
         node->last_request_addr_sec = index_worker_ctx->now_time_sec;
     }
 }
@@ -768,7 +762,8 @@ static void handle_recv_queue(gnb_core_t *gnb_core) {
         if ( NULL == receive_queue_data ) {
             break;
         }
-        handle_index_frame(gnb_core, &receive_queue_data->data.node_in);
+        if (!gnb_ordinary_receive(gnb_core, &receive_queue_data->data.node_in))
+            handle_index_frame(gnb_core, &receive_queue_data->data.node_in);
         gnb_ring_buffer_fixed_pop_submit( gnb_core->index_worker->ring_buffer_in );
     }
 }
@@ -796,6 +791,7 @@ static void* thread_worker_func( void *data ) {
         }
         if ( (index_worker_ctx->now_time_sec - index_worker_ctx->last_post_addr_ts_sec) > GNB_POST_ADDR_INTERVAL_TIME_SEC ) {
             send_post_addr_frame(gnb_index_worker);
+            if (index_worker_ctx->ordinary) gnb_ordinary_post(gnb_index_worker);
         }
         sync_index_node(gnb_index_worker);
 next:
@@ -803,6 +799,36 @@ next:
     } while(gnb_index_worker->thread_worker_flag);
     gnb_index_worker->thread_worker_run_flag = 0;
     return NULL;
+}
+
+static void load_ordinary(index_worker_ctx_t *ctx) {
+    gnb_core_t *c=ctx->gnb_core;
+    char path[PATH_MAX+NAME_MAX], line[128], ip[64], extra;
+    if (snprintf(path,sizeof(path),"%s/ordinary.conf",c->conf->conf_dir) >= sizeof(path)) return;
+    FILE *fp=fopen(path,"r");
+    if (!fp) return;
+    gnb_address_list_t *list=gnb_heap_alloc(c->heap,sizeof(*list)+8*sizeof(gnb_address_t));
+    memset(list,0,sizeof(*list)+8*sizeof(gnb_address_t));
+    list->size=8;
+    while (fgets(line,sizeof(line),fp)) {
+        unsigned long long id;
+        unsigned port;
+        if (sscanf(line,"index %63s %u %c",ip,&port,&extra)==2 && port>0 && port<=65535 && list->num<8) {
+            gnb_address_t addr={0};
+            addr.type=AF_INET;
+            addr.port=htons(port);
+            if (inet_pton(AF_INET,ip,addr.m_address4)!=1 ||
+                gnb_address_list_find(c->index_address_ring.address_list,&addr)>=0) goto done;
+            gnb_address_list_update(list,&addr);
+        } else if (sscanf(line,"peer %llu %c",&id,&extra)==1 && id && ctx->peer_count<128) {
+            gnb_node_t *peer=GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,id);
+            if (!peer || peer==c->local_node || (peer->type & GNB_NODE_TYPE_IDX)) goto done;
+            ctx->peers[ctx->peer_count++]=id;
+        } else goto done;
+    }
+    if (!ferror(fp) && list->num && ctx->peer_count) ctx->ordinary=list;
+done:
+    fclose(fp);
 }
 
 static void init(gnb_worker_t *gnb_worker, void *ctx) {
@@ -814,6 +840,7 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     index_worker_ctx->index_frame_payload = (gnb_payload16_t *)gnb_heap_alloc(gnb_core->heap, gnb_core->conf->payload_block_size);
     index_worker_ctx->index_frame_payload->type = GNB_PAYLOAD_TYPE_INDEX;
     index_worker_ctx->gnb_core = gnb_core;
+    load_ordinary(index_worker_ctx);
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_woker_queue_length);
     memory = gnb_heap_alloc(gnb_core->heap, memory_size);
     gnb_worker->ring_buffer_in = gnb_ring_buffer_fixed_init(memory, GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_woker_queue_length);
