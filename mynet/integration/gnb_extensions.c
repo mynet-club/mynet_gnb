@@ -20,6 +20,7 @@ gnb_proxy_cfg_t *gnb_proxy_cfg_active(void) { return NULL; }
 int gnb_proxy_enabled(void) { return 0; }
 int gnb_proxy_is_client(void) { return 0; }
 int gnb_proxy_ingress_open(void) { return 0; }
+int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]) { (void)ids; return 0; }
 gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *core, uint32_t src, uint32_t dst,
                                 uint8_t proto, uint16_t sport, uint16_t dport,
                                 uint16_t id, int fragment) {
@@ -66,6 +67,8 @@ void gnb_extensions_nodes_ready(gnb_core_t *core) {
 }
 
 void gnb_extensions_tick(gnb_core_t *core) {
+    /* Receive-only gateways must refresh ingress even with an idle TUN. */
+    gnb_proxy_cfg_reload_if_changed(core);
     gnb_ext_probe_tick(core);
     if (core->utc_service && core->utc_policy) gnb_utc_service_poll(core->utc_service);
 }
@@ -135,7 +138,7 @@ int gnb_extensions_attach(gnb_core_t *core, gnb_conf_t *conf) {
 void gnb_extensions_nodes_ready(gnb_core_t *core) { (void)core; }
 void gnb_extensions_tick(gnb_core_t *core) {
     gnb_ext_probe_tick(core);
-    (void)core;
+    gnb_proxy_cfg_reload_if_changed(core);
 }
 void gnb_extensions_detach(gnb_core_t *core, int restarting) {
     (void)core; (void)restarting;
