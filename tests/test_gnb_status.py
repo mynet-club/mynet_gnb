@@ -108,7 +108,30 @@ class StatusTest(unittest.TestCase):
         for i, channel in enumerate(("dev", "beta", "stable")):
             data = self.status("--channel", channel)
             self.assertEqual(data["channel"]["acceptable_channels"], ["dev", "beta", "stable"][i:])
-            self.assertEqual(data["release_source"]["source_channel"], "main")
+            self.assertEqual(data["release_source"]["source_channel"],
+                             "main" if channel == "dev" else channel)
+
+    def test_managed_source_is_not_the_device_fallback(self):
+        path = "gnb/packages/RELEASE-SOURCES"
+        legacy = f"channel|src_version|release_source_commit|baseline_exception\nmain|1.6.9.2|{SHA}|\n"
+        self.write(path, legacy)
+        self.assertEqual(self.status("--channel", "stable")["release_source"]["source_channel"], "main")
+        beta = self.status("--channel", "beta")
+        self.assertEqual(beta["release_source"]["status"], "missing")
+        self.assertIsNone(beta["release_source"]["release_source_commit"])
+        self.assertEqual(beta["channel"]["acceptable_channels"], ["beta", "stable"])
+        both = legacy + f"beta|1.7.0|{'b'*40}|\nstable|1.7.0.1|{'c'*40}|initial-1.7.0\n"
+        self.write(path, both)
+        self.write("mynet_ios/gnb.revision", "b"*40)
+        for channel, sha in (("stable", "c"*40), ("beta", "b"*40)):
+            data = self.status("--channel", channel)
+            self.assertEqual(data["channel"]["source_channel"], channel)
+            self.assertEqual(data["release_source"]["release_source_commit"], sha)
+            self.assertEqual(data["consumers"]["ios"]["revision"]["commit"], "b"*40)
+        self.assertIn("initial-1.7.0", self.run_cli("--channel", "stable"))
+        for bad in (both + f"stable|1.7.0.1|{SHA}|\n", both.replace("c"*40, "UNSET")):
+            self.write(path, bad)
+            self.assertEqual(self.status("--channel", "stable")["release_source"]["status"], "invalid")
 
 
 if __name__ == "__main__":

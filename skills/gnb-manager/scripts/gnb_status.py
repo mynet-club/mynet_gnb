@@ -90,10 +90,17 @@ def _read_version(repo: Path) -> dict[str, Any]:
     return {"status": "ok", "value": lines[0]}
 
 
-def _read_release_sources(repo: Path) -> dict[str, Any]:
+def _read_release_sources(repo: Path, channel: str) -> dict[str, Any]:
+    # Source keys and the device's allowed download channels are independent.
+    # Keep the old dev overview of main, never fall back for a missing Beta.
+    source_key = "main" if channel == "dev" else channel
     base: dict[str, Any] = {
         "status": "missing",
-        "source_channel": "main",
+        "source_channel": source_key,
+        "author_identity": None,
+        "local_source_commit": None,
+        "publish": None,
+        "baseline_exception": None,
         "src_version": None,
         "release_source_commit": None,
     }
@@ -107,20 +114,32 @@ def _read_release_sources(repo: Path) -> dict[str, Any]:
     req = {"channel", "src_version", "release_source_commit"}
     if any(not c for c in header) or not req.issubset(header) or len(set(header)) != len(header):
         return {**base, "status": "invalid"}
-    rows = []
+    rows = {}
     for raw in lines[1:]:
         parts = [c.strip() for c in raw.split("|")]
         if len(parts) != len(header):
             return {**base, "status": "invalid"}
         row = dict(zip(header, parts))
-        if row["channel"] == "main":
-            rows.append(row)
-    if len(rows) != 1:
-        return {**base, "status": "invalid"}
-    src_ver, commit = rows[0]["src_version"], rows[0]["release_source_commit"]
+        key = row["channel"]
+        if not key or key in rows:
+            return {**base, "status": "invalid"}
+        rows[key] = row
+    if channel == "stable" and "stable" not in rows and "main" in rows:
+        source_key = "main"
+        base["source_channel"] = source_key
+    if source_key not in rows:
+        return base
+    selected = rows[source_key]
+    src_ver, commit = selected["src_version"], selected["release_source_commit"]
     if not VER_RE.fullmatch(src_ver) or not SHA40_RE.fullmatch(commit):
         return {**base, "status": "invalid"}
-    return {**base, "status": "ok", "src_version": src_ver, "release_source_commit": commit}
+    if "local_source_commit" in selected and not SHA40_RE.fullmatch(selected["local_source_commit"]):
+        return {**base, "status": "invalid"}
+    return {**base, "status": "ok", "src_version": src_ver, "release_source_commit": commit,
+            "author_identity": selected.get("author_identity"),
+            "local_source_commit": selected.get("local_source_commit"),
+            "publish": selected.get("publish"),
+            "baseline_exception": selected.get("baseline_exception") or None}
 
 
 def _read_desktop(parent: Path) -> dict[str, Any]:
@@ -145,8 +164,8 @@ def _read_desktop(parent: Path) -> dict[str, Any]:
     return {"status": "ok", "version": ver.strip(), "ref": ref, "commit": commit}
 
 
-def _read_android(parent: Path) -> dict[str, Any]:
-    st, text = _read_text(parent / "mynet_android" / "gnb.revision")
+def _read_revision(parent: Path, product: str) -> dict[str, Any]:
+    st, text = _read_text(parent / product / "gnb.revision")
     if st != "ok" or text is None:
         return {"status": st, "commit": None}
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -175,20 +194,21 @@ def collect_status(repo_root: Path, channel: str = "dev") -> dict[str, Any]:
     missing = list(MISSING_EVIDENCE)
     if channel == "beta":
         missing = ["同条件探测流量对照（未采集）", "实际 CIDR 路由验证（未采集）"] + missing
+    lock = _read_release_sources(repo, channel)
     return {
         "schema_version": SCHEMA_VERSION,
         "git": _collect_git(repo),
         "version": _read_version(repo),
-        "release_source": _read_release_sources(repo),
+        "release_source": lock,
         "channel": {
-            "source_channel": "main",
+            "source_channel": lock["source_channel"],
             "target_channel": channel,
             "acceptable_channels": list(CHANNELS[channel]),
         },
         "consumers": {
             "desktop": _read_desktop(parent),
-            "android": _read_android(parent),
-            "ios": _read_ios(parent),
+            "android": _read_revision(parent, "mynet_android"),
+            "ios": {**_read_ios(parent), "revision": _read_revision(parent, "mynet_ios")},
         },
         "evidence": {"collected": False, "missing": missing},
         "suggested_commands": list(SUGGESTED_COMMANDS),
@@ -221,10 +241,12 @@ def render_text(data: dict[str, Any]) -> str:
         *(f"  {name:<16} {short(sha)}" for name, sha in g["refs"].items()),
         "",
         "本地来源锁（各端可独立选版）",
-        f"  GNB main   {lock(rs, 'src_version', 'release_source_commit')}",
+        f"  GNB {rs['source_channel']:<7}{lock(rs, 'src_version', 'release_source_commit')}",
+        f"  上游来源   {rs['author_identity'] or '未知'}  {short(rs['local_source_commit'])}",
+        f"  分发范围   {rs['publish'] or '未知'}  基线例外 {rs['baseline_exception'] or '未标记'}",
         f"  Desktop    {lock(d, 'version', 'ref')}",
         f"  Android    {short(a['commit']) if a['commit'] else _unk(a['status'])}",
-        f"  iOS        共享源码入口{ios_root}，实际版本待查构建记录",
+        f"  iOS        {short(ios['revision']['commit'])}  共享源码入口{ios_root}，实际版本待查构建记录",
         "",
         f"V2 {ch['target_channel']}  ·  候选渠道  {', '.join(ch['acceptable_channels'])}",
         "仅展示渠道范围，未查询线上或判断发布资格。",
