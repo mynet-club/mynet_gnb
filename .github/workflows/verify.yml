@@ -1,27 +1,19 @@
 name: Verify GNB Tooling And Channel Tests
 
-# D 段验证：发行侧的一切结论只在这条云端流水线里成立，不引用任何本地/SSH/实机跑过的记录。
-# 历史发行通道的两项检查保留，另由 utc-main-tests 验证自有主线源码与隔离 GNB 拓扑。
-# 发行通道检查包括：
-#   1) 工具脚本与补丁包索引自身没问题（scripts/check.sh lint）；
-#   2) 每个「已固定发行源码提交」的通道，proxy 单元测试在**它自己导出的源码树**里通过。
-# 第 2 点是关键：测的不是工作区当前 src/，而是发行真正要编译的那份提交。
-# 数据面（双机 NAT 回程、热加载、表满/分片/PONG、热重启对照）不在本 workflow 的能力范围内，
-# 属计划 §8D 的实机项，状态见 RELEASE-MATRIX.md 与 dev-plan 勾选表。
+# Source verification only. Validate the locked Beta source independently from the
+# current working tree. Network interoperability and rollback are separate gates.
 
 on:
   workflow_dispatch:
   pull_request:
   push:
     branches:
-      # 主线就是发行线（基线提交 98f8b4e → 发行提交 e0228d9 → 工具），所以守护跟着它跑。
-      # dev-2026-01 是换基前的旧线，那份 SSOT 还是三通道口径，在这里跑必然红。
       - main
+      - 'beta/1.7.0'
 
 env:
-  # 只有一条通道（2026-10-04 裁定，理由见 packages/RELEASE-SOURCES 头部）：
-  # 我们维护自己这一条版本线，作者新版本以合并方式进来，不另开纯上游对照通道。
-  CHANNELS: main
+  # Verify the managed Beta pin. This workflow never selects a publishing route.
+  CHANNELS: beta
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -68,80 +60,42 @@ jobs:
           sudo apt-get $APT_OPTS update -qq </dev/null
           sudo apt-get $APT_OPTS install -y build-essential
 
-      - name: Test each buildable channel in its own exported tree
+      - name: Check lock selection and the first Stable exception
+        run: |
+          python3 tests/test_release_sources.py -v
+          python3 tests/test_gnb_status.py -v
+
+      - name: Test each managed pin in its own exported tree
         run: |
           set -uo pipefail
           failed=""
           passed=""
-          skipped=""
-          row() { printf '| %s | %s | %s |\n' "$1" "$2" "$3" >> "$GITHUB_STEP_SUMMARY"; }
-          {
-            echo "## 通道测试（在各通道自己的发行源码树里跑）"
-            echo
-            echo "测的不是工作区当前 src/，而是发行真正要编译的那份提交。"
-            echo
-            echo "| 通道 | 发行源码提交 | proxy 单测 |"
-            echo "|---|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
           IFS=',' read -r -a list <<< "${{ env.CHANNELS }}"
           for ch in "${list[@]}"; do
-            ch="$(printf '%s' "$ch" | tr -d ' ')"
-            [ -n "$ch" ] || continue
-            sha="$(sh scripts/release-sources.sh require "$ch" release_source_commit 2>/dev/null)" || sha=""
-            if [ -z "$sha" ]; then
-              echo "::notice::$ch 的 release_source_commit 仍是 UNSET —— 不推断，跳过"
-              skipped="$skipped $ch"
-              row "$ch" "UNSET" "跳过（无固定发行源码提交）"
-              continue
-            fi
-            pkg="$(sh scripts/release-sources.sh require "$ch" patch_package)"
-            if [ "$pkg" = "none" ]; then
-              echo "::notice::$ch 无补丁包（纯上游对照），无 proxy 单测可跑"
-              skipped="$skipped $ch"
-              row "$ch" "${sha:0:7}" "跳过（patch_package=none）"
-              continue
-            fi
-            echo "::group::$ch ($sha)"
-            work="$(mktemp -d)"
-            if ! git archive "$sha" | tar -xf - -C "$work"; then
-              echo "错误: 导出 $sha 失败"
-              rm -rf "$work"; failed="$failed $ch"; row "$ch" "${sha:0:7}" "✗ 导出失败"
-              echo "::endgroup::"; continue
-            fi
-            # 发行提交是**纯源码树**（98f8b4e → e0228d9 只有作者源码加我们的 proxy），
-            # 单测目录在工具树的 packages/ 里。把它按原来的相对路径放回导出树，
-            # tests/Makefile 的 ../../../.. 才指向出厂那份字节；否则测的是工作区当前 src/。
-            # ⚠️ 这里不能用 find 探目录：`find` 在缺目录时退出码非 0，而这个 step 跑在
-            # bash -e + pipefail 下，命令替换的失败会让整个 step 静默退出（CI 实测撞过：
-            # 组标记后一行输出都没有就 exit 1）。所有失败路径都写成显式 if，并打印原因。
-            if ! mkdir -p "$work/$(dirname "$pkg")" || ! cp -R "$pkg" "$work/$pkg"; then
-              echo "错误: 无法把 $pkg 放回 $sha 的导出树"
-              rm -rf "$work"; failed="$failed $ch"; row "$ch" "${sha:0:7}" "✗ 单测目录放不回导出树"
-              echo "::endgroup::"; continue
-            fi
-            tdir="$work/$pkg/tests"
-            if [ ! -d "$tdir" ]; then
-              echo "错误: $pkg/tests 不存在 —— 单测无从跑起，按失败处理"
-              rm -rf "$work"; failed="$failed $ch"; row "$ch" "${sha:0:7}" "✗ 补丁包没有 tests"
-              echo "::endgroup::"; continue
-            fi
-            rc=0
-            ( cd "$tdir" && make ) || rc=$?
-            rm -rf "$work"
-            echo "::endgroup::"
-            if [ "$rc" -eq 0 ]; then
-              passed="$passed $ch"; row "$ch" "${sha:0:7}" "✓ 通过"
+            sha=$(sh scripts/release-sources.sh require "$ch" release_source_commit) || exit 1
+            version=$(sh scripts/release-sources.sh require "$ch" src_version) || exit 1
+            case "$ch" in
+              beta) tag="v$version-beta" ;;
+              *) exit 1 ;;
+            esac
+            sh scripts/release-sources.sh verify "$ch" "$tag" || exit 1
+            work=$(mktemp -d) || exit 1
+            if git archive "$sha" | tar -xf - -C "$work" &&
+               make -C "$work/tests" check-proxy check-forwarding &&
+               make -C "$work" -f Makefile.linux -j2 gnb &&
+               "$work/gnb" --version > "$work/version.out" &&
+               grep -Fq "GNB version Dev $version  protocol version 1.7.0" "$work/version.out" &&
+               grep -Eq '^Features: probe-v1 probe-v2 proxy( |$)' "$work/version.out"; then
+              passed="$passed $ch"
+              echo "$ch $sha PASS" >> "$GITHUB_STEP_SUMMARY"
             else
-              failed="$failed $ch"; row "$ch" "${sha:0:7}" "✗ 失败（退出码 $rc）"
+              failed="$failed $ch"
+              echo "$ch $sha FAIL" >> "$GITHUB_STEP_SUMMARY"
             fi
+            rm -rf "$work"
           done
-          {
-            echo
-            [ -n "$passed" ]  && echo "通过:$passed"
-            [ -n "$skipped" ] && echo "跳过:$skipped —— 缺的是源码准备线的固定提交，补上自动进入测试。"
-          } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$failed" ]; then
-            echo "以下通道的 proxy 单测失败:$failed" >&2
+            echo "以下通道的固定源码验证失败:$failed" >&2
             exit 1
           fi
           if [ -z "$passed" ]; then

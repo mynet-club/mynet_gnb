@@ -1,6 +1,13 @@
 # GNB release matrix
 
-> **2026-12-27 · 现行规划** 见 [MynetGNB 首版与双线维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。Stable 长期跟踪作者正式 Release，受管 1.7.0.1 首次过渡例外。Beta 跟踪作者 Dev。Mynet 1.7.0 双线均须带 Probe，独立开源版不含 Probe。构建前读取指定工作树的 `packages/RELEASE-SOURCES`。下文记录旧单线流程，不可用作现行锁或将 Dev 提升为 Stable 的依据。
+> 当前唯一开发线为 `beta/1.7.0`，工作树 `mynet_gnb_integration`。受管产品版本 `1.7.0-beta`，源码版本及协议为 `1.7.0`。必须包含 Probe 和 Proxy。旧 1.7.0.1 候选已归档，main 仅作历史回滚。作者发布 1.7.0 后合入正式源码，重新构建、验收并冻结 1.7.0 Stable，之后才开 1.7.1-beta。见[维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。
+
+```sh
+sh scripts/release-sources.sh verify beta v1.7.0-beta
+python3 scripts/gnb_status.py --channel beta --json
+```
+
+## 历史流程（不用于当前候选）
 
 ## Historical single-line pipeline
 

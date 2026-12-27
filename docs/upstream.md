@@ -13,12 +13,13 @@ make upstream-diff
 
 缺文件时默认中止。核对作者确实删除了这些文件后才加 `ALLOW_DELETE=1` 重试。缺核心目录、链接、危险路径、历史树回退或疑似混入产品代码时拒绝导入。ZIP 没有 Git 父提交，脚本无法判断一个未见过的包是否来自早期分叉。先检查来源，特别是第一次从正式线转入私下开发包时。不要把补丁包当完整快照。
 
-## 双线集成
+## 1.7.0-beta 集成
 
-执行前核对工作树与发行锁。详见 [MynetGNB 首版与双线维护规划](../../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。下列跟踪关系只决定 GNB 代码基线。受管 1.7.0 双线均要求 Probe，独立开源 MynetGNB 不编入 Probe。
+执行前核对工作树与发行锁。详见 [MynetGNB 首版与双线维护规划](../../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。下列跟踪关系只决定 GNB 代码基线。受管 1.7.0 要求 Probe，独立开源 MynetGNB 不编入 Probe。
 
 - **Beta 跟踪作者 Dev**。导入只更新纯源码 `vendor/dev`。用上次确认的 Beta 集成提交与新快照预演，保留提交级差异和冲突处理。旧脚本默认以 main 为起点，`make upstream-diff` 的默认输出只能作参考。禁止把 Dev 集成分支快进到 Stable 主线。
-- **Stable 跟踪作者正式 Release**。唯一例外为受管 1.7.0.1 内部过渡候选，基于固定的 12 月 25 日 Dev，1.6.9 仅作历史回滚。记录正式发布证据、标签解析值或正式源码包摘要。开发快照和正式版即使同名同树也需独立固定来源、集成与验收。只逐项移植本方必要改动，不把整个 Beta 合入 Stable。
+- **当前只在 `beta/1.7.0` 迭代**。使用 `mynet_gnb_integration`。并行开发树 `mynet_gnb_beta` 和 `main` 不提供发行输入。已归档的 1.7.0.1 不再具有候选资格。
+- **作者 1.7.0 Release 到达后**，记录正式标签、提交与来源摘要，合入正式源码并审查与 Dev 的差异。独立构建、完成跨平台、混组、升级与回滚验证后，再冻结 Stable 1.7.0，随后创建 1.7.1-beta。不得将旧 Beta 包换标签。
 
 ```sh
 # 获取作者公开主线，与开发快照做只读差异比较。此入口不取正式标签。
