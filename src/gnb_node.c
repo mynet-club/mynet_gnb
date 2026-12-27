@@ -771,12 +771,13 @@ int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *pa
 }
 
 static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
+    int ret = -1;
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
     gnb_address_list_t *static_address_list;
     if ( node->type & GNB_NODE_TYPE_STATIC_FWD ) {
         static_address_list  = (gnb_address_list_t *)&node->static_address_block;
         gnb_send_to_address(gnb_core, &static_address_list->array[0], payload);
-        goto finish;
+        return 0;
     }
     // gnb_core->conf->udp_socket_type 默认是 GNB_ADDR_TYPE_IPV4 | GNB_ADDR_TYPE_IPV6;
     if ( GNB_ADDR_TYPE_IPV4 == gnb_core->conf->udp_socket_type ) {
@@ -804,7 +805,7 @@ send_by_ipv6:
          && gnb_core->conf->udp6_socket_num > 0
          && node->socket6_idx < gnb_core->conf->udp6_socket_num
          && memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
-        sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6));
+        ret = sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6));
         goto finish;
     }
 
@@ -814,9 +815,20 @@ send_by_ipv4:
          && gnb_core->conf->udp4_socket_num > 0
          && node->socket4_idx < gnb_core->conf->udp4_socket_num
          && 0 != node->udp_sockaddr4.sin_port ) {
-        sendto(gnb_core->udp_ipv4_sockets[node->socket4_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+        ret = sendto(gnb_core->udp_ipv4_sockets[node->socket4_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
     }
 finish:
+    /* The TUN caller accounts bytes only after successful submission. A
+     * failed UDP write is not evidence that a different peer is healthy. */
+    if (ret != (int)GNB_PAYLOAD16_FRAME_SIZE(payload)) {
+#ifdef _WIN32
+        int code = WSAGetLastError();
+#else
+        int code = errno;
+#endif
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "UDP send failed: result=%d error=%d\n", ret, code);
+        return -1;
+    }
     return 0;
 }
 

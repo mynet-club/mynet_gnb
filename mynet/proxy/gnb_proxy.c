@@ -137,6 +137,27 @@ int gnb_proxy_enabled(void) {
     return v;
 }
 
+/* Copy under the config lock. Never take the path lock while holding it. */
+int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]) {
+    int n = 0;
+    proxy_locks_init();
+    proxy_rdlock(&g_proxy_lock);
+    const gnb_proxy_cfg_t *cfg = g_proxy_active;
+    if (cfg && cfg->enabled && (cfg->role & GNB_PROXY_ROLE_CLIENT)) {
+        for (int i = 0; i < cfg->group_count; ++i) {
+            const gnb_proxy_group_t *g = &cfg->groups[i];
+            for (int j = 0; j < g->n_exits; ++j) {
+                gnb_uuid_t id = g->exits[j].uuid64;
+                int k = 0;
+                while (k < n && ids[k] != id) ++k;
+                if (k == n) ids[n++] = id;
+            }
+        }
+    }
+    proxy_unlock(&g_proxy_lock);
+    return n;
+}
+
 int gnb_proxy_is_client(void) {
     int v;
     proxy_locks_init();
@@ -497,13 +518,17 @@ static int proxy_node_available(gnb_core_t *gnb_core, gnb_uuid_t uuid64, gnb_nod
     if (NULL == node) {
         return 0;
     }
+    if (node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) return 0;
     if (0 == node->tun_addr4.s_addr) {
         /* 有 node 无 tun 地址/路由 → 不可用 */
         return 0;
     }
     uint64_t now = gnb_timestamp_sec();
-    if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) ||
-        (node->addr4_update_ts_sec && now - node->addr4_update_ts_sec > GNB_PROXY_PONG_TTL_SEC)) {
+    int v4 = (node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) &&
+             (!node->addr4_update_ts_sec || node->addr4_update_ts_sec + GNB_PROXY_PONG_TTL_SEC >= now);
+    int v6 = (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) &&
+             (!node->addr6_update_ts_sec || node->addr6_update_ts_sec + GNB_PROXY_PONG_TTL_SEC >= now);
+    if ((!v4 && !v6) || GNB_NODE_PROXY_STALE(node->udp_addr_status)) {
         if (!gnb_extensions_allow_relay(gnb_core, uuid64)) return 0;
     }
     if (out_node) {
@@ -629,8 +654,10 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
                 }
             }
         }
-        for (i = 0; i < n_orders; i++) {
-            uint16_t want = (uint16_t)orders[i];
+        /* Only use recovering exits if every stable tier is down. */
+        int recovering = 0;
+        for (i = 0; i < n_orders || (recovering && i < 2 * n_orders); i++) {
+            uint16_t want = (uint16_t)orders[i % n_orders];
             int cand_idx[GNB_PROXY_MAX_EXITS];
             gnb_node_t *cand_node[GNB_PROXY_MAX_EXITS];
             int nc = 0;
@@ -641,6 +668,10 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
                     continue;
                 }
                 if (!proxy_node_available(gnb_core, cands[j].uuid64, &node)) {
+                    continue;
+                }
+                if (i < n_orders && (node->udp_addr_status & GNB_NODE_RECOVERING)) {
+                    recovering = 1;
                     continue;
                 }
                 cand_idx[nc] = j;

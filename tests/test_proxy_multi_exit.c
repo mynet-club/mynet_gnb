@@ -176,6 +176,32 @@ static void test_weight_distribution(void) {
            r1, r2, r3, (double)c1 / N, (double)c2 / N);
 }
 
+static void test_pc_priority(void) {
+    nodes_reset();
+    uint64_t now = gnb_timestamp_sec();
+    gnb_node_t *one = node_add(1101, 0x0a000001);
+    gnb_node_t *two = node_add(1102, 0x0a000002);
+    gnb_node_t *three = node_add(1103, 0x0a000003);
+    write_conf("role client\nproxy on\n[default]\n"
+               "exit 1103 w=90 order=3\nexit 1101 w=1 order=1\nexit 1102 w=10 order=2\n");
+    assert(gnb_proxy_cfg_load(&g_core, g_confdir) == 0);
+    uint32_t dst = ip4("9.9.9.9");
+    assert(gnb_proxy_pick_exit(&g_core, dst) == one);
+    node_set_online(one, 0, now);
+    assert(gnb_proxy_pick_exit(&g_core, dst) == two);
+    node_set_online(two, 0, now);
+    assert(gnb_proxy_pick_exit(&g_core, dst) == three);
+    node_set_online(three, 0, now);
+    assert(gnb_proxy_pick_exit(&g_core, dst) == NULL);
+    node_set_online(two, 1, now);
+    node_set_online(one, 1, now);
+    one->udp_addr_status |= GNB_NODE_RECOVERING;
+    assert(gnb_proxy_pick_exit(&g_core, dst) == two);
+    one->udp_addr_status &= ~GNB_NODE_RECOVERING;
+    assert(gnb_proxy_pick_exit(&g_core, dst) == one);
+    puts("PASS PC 1 -> 2 -> 3 -> none -> recovery");
+}
+
 static void test_order_failover_and_recovery(void) {
     nodes_reset();
     uint64_t now = (uint64_t)time(NULL);
@@ -199,6 +225,34 @@ static void test_order_failover_and_recovery(void) {
         gnb_node_t *e = gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9"));
         assert(e == p1 || e == p2);
     }
+
+    p1->udp_addr_status |= GNB_NODE_INGRESS_MASK;
+    p2->udp_addr_status |= GNB_NODE_INGRESS_MASK;
+    g_allow_relay_uuid = 2001;
+    gnb_node_t *backup = gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9"));
+    assert(backup == b1 || backup == b2);
+    p2->udp_addr_status &= ~GNB_NODE_INGRESS_CLOSED;
+    assert(gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9")) == p2);
+    p2->udp_addr_status |= GNB_NODE_RECOVERING;
+    backup = gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9"));
+    assert(backup == b1 || backup == b2);
+    node_set_online(b1, 0, now);
+    node_set_online(b2, 0, now);
+    assert(gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9")) == p2);
+    p2->udp_addr_status |= GNB_NODE_INGRESS_CLOSED;
+    assert(gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9")) == NULL);
+    node_set_online(b1, 1, now);
+    node_set_online(b2, 1, now);
+    p2->udp_addr_status &= ~GNB_NODE_PROXY_FLAGS;
+    p1->udp_addr_status &= ~GNB_NODE_INGRESS_MASK;
+    g_allow_relay_uuid = 0;
+
+    gnb_uuid_t probes[GNB_PROXY_PROBE_CAP];
+    assert(gnb_proxy_probe_ids(probes) == 4);
+    p1->udp_addr_status |= GNB_NODE_MISS_MASK;
+    for (int i = 0; i < 100; i++)
+        assert(gnb_proxy_pick_exit(&g_core, ip4("9.9.9.9")) == p2);
+    p1->udp_addr_status &= ~GNB_NODE_MISS_MASK;
 
     /* 2) p1 过期（PONG 超时 >60s），仍只选 p2 */
     p1->addr4_update_ts_sec = now - GNB_PROXY_PONG_TTL_SEC - 5;
@@ -335,6 +389,7 @@ int main(void) {
     g_core.uuid_node_map = (gnb_hash32_map_t *)0x1;
 
     test_weight_distribution();
+    test_pc_priority();
     test_order_failover_and_recovery();
     test_flow_and_frag_failover_stability();
     test_concurrent_hot_reload_stability();

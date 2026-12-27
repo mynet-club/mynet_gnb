@@ -51,10 +51,12 @@ static void pf_conf_cb(gnb_core_t *gnb_core, gnb_pf_t *pf) {
  * 创建 route_frame ，填充 ip_frame, 得到dst_node
 */
 static int pf_tun_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_ctx) {
-    gnb_proxy_cfg_reload_if_changed(gnb_core);
     if ( NULL==pf_ctx->fwd_payload ) {
         return GNB_PF_ERROR;
     }
+    /* The flow key is needed before the route header is populated. */
+    pf_ctx->ip_frame_size = (ssize_t)gnb_payload16_data_len(pf_ctx->fwd_payload) - gnb_core->tun_payload_offset;
+    if (pf_ctx->ip_frame_size < (ssize_t)sizeof(struct iphdr)) return GNB_PF_DROP;
     //从payload中得到ip分组的首地址
     struct iphdr  *ip_frame_head;
     ip_frame_head = (struct iphdr*)(pf_ctx->fwd_payload->data + gnb_core->tun_payload_offset);
@@ -66,6 +68,7 @@ static int pf_tun_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
     uint32_t dst_ip_int;
     int is_same_subnet = 0;
     if ( 0x6 == ip_frame_head->version ) {
+        if (pf_ctx->ip_frame_size < (ssize_t)sizeof(struct ip6_hdr)) return GNB_PF_DROP;
         ip6_frame_head = (struct ip6_hdr *)(pf_ctx->fwd_payload->data + gnb_core->tun_payload_offset);
         dst_ip_int = ip6_frame_head->ip6_dst.__in6_u.__u6_addr32[3];
         pf_ctx->ipproto = ip6_frame_head->ip6_ctlun.ip6_un1.ip6_un1_nxt;
@@ -113,10 +116,14 @@ handle_ip_frame:
             ip_id = ntohs(ip_frame_head->id);
             /* off: flags(3bit) + frag_offset(13bit)；MF 或 offset!=0 即分片 */
             is_fragment = (ntohs(ip_frame_head->off) & 0x3fff) != 0;
-            if ((proto == IPPROTO_TCP || proto == IPPROTO_UDP) &&
-                pf_ctx->ip_frame_size >= (int)(sizeof(struct iphdr) + 4)) {
-                uint16_t *ports = (uint16_t *)((char *)ip_frame_head + (ip_frame_head->ihl * 4));
-                src_port = ntohs(ports[0]); dst_port = ntohs(ports[1]);
+            if (!is_fragment && (proto == IPPROTO_TCP || proto == IPPROTO_UDP)) {
+                size_t offset = ip_frame_head->ihl * 4u;
+                uint16_t ports[2];
+                if (offset < sizeof(struct iphdr) || offset + sizeof(ports) > (size_t)pf_ctx->ip_frame_size)
+                    return GNB_PF_DROP;
+                memcpy(ports, (const unsigned char *)ip_frame_head + offset, sizeof(ports));
+                src_port = ntohs(ports[0]);
+                dst_port = ntohs(ports[1]);
             }
         }
         gnb_node_t *exit_node = gnb_proxy_pick_flow(gnb_core, src_ip, dst_ip_int,
@@ -156,7 +163,6 @@ handle_ip_frame:
         gnb_ext_probe_need(gnb_core, pf_ctx->dst_node);
     //把 ip frame 和 size，保存在ctx中，供后面的模块使用
     pf_ctx->ip_frame = pf_ctx->fwd_payload->data + sizeof(gnb_route_frame_head_t);
-    pf_ctx->ip_frame_size = gnb_payload16_data_len(pf_ctx->fwd_payload) - sizeof(gnb_route_frame_head_t);
     //这里肯定是 GNB_PF_FWD_INET ，来自本节点tun的分组不可能再发回本节点的tun/tap设备
     pf_ctx->pf_fwd = GNB_PF_FWD_INET;
     return GNB_PF_NEXT;

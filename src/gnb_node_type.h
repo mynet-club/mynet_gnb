@@ -101,6 +101,20 @@ typedef struct _gnb_node_t {
     uint64_t ping_ts_sec;
     uint64_t ping_ts_usec;
 
+    /* Optional PONG attachment subtype, zero from legacy peers means unknown.
+     * Keep the shared map layout and the four address bits unchanged. */
+    #define GNB_PROXY_INGRESS_OPEN 0x51
+    #define GNB_PROXY_INGRESS_CLOSED 0x52
+    #define GNB_NODE_INGRESS_KNOWN (1u << 8)
+    #define GNB_NODE_INGRESS_CLOSED (1u << 9)
+    #define GNB_NODE_RECOVERING (1u << 10)
+    #define GNB_NODE_PONG_SEEN (1u << 11)
+    #define GNB_NODE_INGRESS_MASK (GNB_NODE_INGRESS_KNOWN | GNB_NODE_INGRESS_CLOSED)
+    #define GNB_NODE_PROBING (1u << 12)
+    #define GNB_NODE_MISS_STEP (1u << 13)
+    #define GNB_NODE_MISS_MASK (3u << 13)
+    #define GNB_NODE_PROXY_STALE(s) (((s) & GNB_NODE_MISS_MASK) == GNB_NODE_MISS_MASK)
+    #define GNB_NODE_PROXY_FLAGS (GNB_NODE_INGRESS_MASK | GNB_NODE_RECOVERING | GNB_NODE_PONG_SEEN | GNB_NODE_PROBING | GNB_NODE_MISS_MASK)
     #define GNB_NODE_STATUS_UNREACHABL   (0x0)
     #define GNB_NODE_STATUS_IPV4_PING    (0x1)
     #define GNB_NODE_STATUS_IPV6_PING    (0x1 << 1)

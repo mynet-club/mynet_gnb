@@ -67,6 +67,9 @@ typedef struct {
 gnb_proxy_cfg_t *gnb_proxy_cfg_active(void);
 
 /* 加载/热更新：parse 失败不切换 active */
+#define GNB_PROXY_PROBE_INTERVAL 2
+#define GNB_PROXY_PROBE_CAP (GNB_PROXY_MAX_GROUPS * GNB_PROXY_MAX_EXITS)
+int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]);
 int  gnb_proxy_cfg_load(gnb_core_t *gnb_core, const char *conf_dir);
 /* 文件 mtime 变化则热载；可在准出路径定期调（内部 1s 节流） */
 void gnb_proxy_cfg_reload_if_changed(gnb_core_t *gnb_core);
