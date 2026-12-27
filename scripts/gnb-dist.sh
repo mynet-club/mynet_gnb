@@ -23,7 +23,7 @@ set -e
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/, ""); print; next} {exit}' "$0"; exit 1; }
 die() { echo "错误: $*" >&2; exit 1; }
 
-CHANNEL="main"
+CHANNEL=""
 OS=""
 ARCH=""
 SDK_SERIES=""
@@ -85,6 +85,7 @@ PROGRAMS=""
 for _p in $PROGS; do PROGRAMS="${PROGRAMS:+$PROGRAMS,}$_p"; done
 
 # ── 1. 通道口径（唯一事实源：packages/RELEASE-SOURCES） ──────────
+[ -n "$CHANNEL" ] || die "explicit --channel main|beta|stable required"
 AUTHOR_IDENTITY="$(rs_require author_identity)"
 LOCAL_SOURCE_COMMIT="$(rs_require local_source_commit)"
 RELEASE_SOURCE_COMMIT="$(rs_require release_source_commit)"
@@ -119,23 +120,14 @@ case "$OS" in
 esac
 
 if [ -z "$TAG" ]; then
-    TAG="v$(cat version 2>/dev/null || echo unknown)"
+    TAG="v$SRC_VERSION"
+    if [ "$CHANNEL" = beta ]; then TAG="$TAG-beta"; fi
 fi
-# 开发包快照的 version 文件仍写 1.6.8，不标记就会和真正从已发行 1.6.8 出的包同名，
-# 而发布表按文件名 {name}_{platform}_{arch}_{version} 解析，两者会并成同一版本。
-# 判据只认 author_identity（已发行上游 vs 作者 ZIP），未识别的新形态一律带 -dev：
-# 宁可多标，不可漏标 —— 漏标是错的包名，多标只是一个丑点的包名。
-case "$AUTHOR_IDENTITY" in
-    opengnb/opengnb@*) : ;;
-    zip-sha256:*) if [ "$CHANNEL" = beta ] && [ "$PUBLISH" = internal ]; then
-        [ "$TAG" = "v$SRC_VERSION-beta" ] || die "beta tag must be v$SRC_VERSION-beta"
-    else
-        case "$TAG" in *-dev*) : ;; *) TAG="$TAG-dev" ;; esac
-    fi ;;
-    *)  case "$TAG" in
-            *-dev*) : ;;
-            *) TAG="$TAG-dev" ;;
-        esac ;;
+sh "$RS_SH" verify "$CHANNEL" "$TAG"
+BASELINE_EXCEPTION="$(rs_require baseline_exception)"
+MODULAR=0
+case "$CHANNEL" in
+    stable|beta) MODULAR=1 ;;
 esac
 # 多 OpenWrt SDK 系列并存：series 写入 version 后缀，避免同名互相覆盖。
 # （production 包名契约 {name}_{platform}_{arch}_{version} 不扩段；系列走 version。）
@@ -225,7 +217,7 @@ echo "  version OK ($_work_ver)"
 _has_proxy_src=0
 { [ -f "$WORK/mynet/proxy/gnb_proxy.c" ] || [ -f "$WORK/src/gnb_proxy.c" ]; } && _has_proxy_src=1
 _has_features=0
-if [ "$CHANNEL" = beta ]; then
+if [ "$MODULAR" = 1 ]; then
     grep -qF 'printf("Features:")' "$WORK/src/cli/gnb.c" && grep -qF 'printf(" proxy")' "$WORK/src/cli/gnb.c" && _has_features=1
 else
     grep -qF 'Features: proxy' "$WORK/src/cli/gnb.c" 2>/dev/null && _has_features=1
@@ -334,11 +326,14 @@ binary_strings() {
     fi
 }
 FEATURES_LINE="$(binary_strings "$GNB_OUT" | grep -F 'Features: proxy' | head -1 || true)"
-if [ "$CHANNEL" = beta ]; then
+if [ "$MODULAR" = 1 ]; then
     # The modular CLI prints the feature list in separate fragments.
     marks=$(binary_strings "$GNB_OUT")
     for fragment in 'Features:' ' probe-v1 probe-v2' ' proxy'; do
-        printf '%s\n' "$marks" | grep -Fqx "$fragment" || die "missing beta feature fragment: $fragment"
+        printf '%s\n' "$marks" | grep -Fqx "$fragment" || die "missing managed feature fragment: $fragment"
+    done
+    for marker in /probe.enabled /proxy.conf "GNB version Dev $SRC_VERSION  protocol version 1.7.0"; do
+        printf '%s\n' "$marks" | grep -Fq "$marker" || die "missing managed marker: $marker"
     done
     FEATURES_LINE="Features: probe-v1 probe-v2 proxy"
 fi
@@ -422,6 +417,7 @@ cat > "$OUT/MANIFEST" <<EOF
 # gnb 通道发包清单 —— 四程序同一次构建，禁止混用异构建产物
 channel=$CHANNEL
 publish=$PUBLISH
+baseline_exception=$BASELINE_EXCEPTION
 author_identity=$AUTHOR_IDENTITY
 local_source_commit=$LOCAL_SOURCE_COMMIT
 release_source_commit=$RELEASE_SOURCE_COMMIT

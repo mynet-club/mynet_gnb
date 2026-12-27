@@ -13,41 +13,21 @@ make upstream-diff
 
 缺文件时默认中止。核对作者确实删除了这些文件后才加 `ALLOW_DELETE=1` 重试。缺核心目录、链接、危险路径、历史树回退或疑似混入产品代码时拒绝导入。ZIP 没有 Git 父提交，脚本无法判断一个未见过的包是否来自早期分叉。先检查来源，特别是第一次从正式线转入私下开发包时。不要把补丁包当完整快照。
 
-## 选择集成时机
+## 双线集成
 
-`make upstream-diff` 显示尚未吸收的提交、从共同祖先开始的变化、两边都改动的路径，并用 git merge-tree 试合并。冲突返回非零，不更改工作区。需要解决冲突时仍可执行下一步。
+执行前核对工作树与发行锁。详见 [MynetGNB 首版与双线维护规划](../../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。下列跟踪关系只决定 GNB 代码基线。受管 1.7.0 双线均要求 Probe，独立开源 MynetGNB 不编入 Probe。
 
-```sh
-git switch main
-make upstream-merge
-# 已切到 integration/opengnb-<提交前12位>，保留未提交的合并现场
-git status
-git diff --cached --stat
-# 审查源码及构建脚本，解决冲突并 git add 对应文件
-make upstream-verify
-```
-
-验证运行隔离仓库流程测试、冲突与空白检查、Makefile.guard 的 guard、lint 和 test。涉及平台驱动或网络行为时另做对应平台构建和实测。通过审查和验证后在同一终端执行：
+- **Beta 跟踪作者 Dev**。导入只更新纯源码 `vendor/dev`。用上次确认的 Beta 集成提交与新快照预演，保留提交级差异和冲突处理。旧脚本默认以 main 为起点，`make upstream-diff` 的默认输出只能作参考。禁止把 Dev 集成分支快进到 Stable 主线。
+- **Stable 跟踪作者正式 Release**。唯一例外为受管 1.7.0.1 内部过渡候选，基于固定的 12 月 25 日 Dev，1.6.9 仅作历史回滚。记录正式发布证据、标签解析值或正式源码包摘要。开发快照和正式版即使同名同树也需独立固定来源、集成与验收。只逐项移植本方必要改动，不把整个 Beta 合入 Stable。
 
 ```sh
-integration=$(git branch --show-current)
-git commit --no-edit
-git switch main
-git merge --ff-only "$integration"
-git branch -d "$integration"
-```
-
-如果 main 已前进，快进会失败。保留集成分支，重新合入最新 main 并验证。未提交时取消用 `git merge --abort`，再 `git switch main`。没有独立提交的同名集成分支可以复用。所有入口均不自动推送、打标签或修改发行锁定。合并会把作者的开发提交带入 main 历史，外发前核实作者授权范围。
-
-## 作者正式发布
-
-```sh
+# 获取作者公开主线，与开发快照做只读差异比较。此入口不取正式标签。
 make upstream-fetch
 make upstream-compare
 make upstream-diff SOURCE=upstream/master
 ```
 
-compare 比较正式版和开发快照两棵树。diff 预演正式线合入 main。若确定需要正式版，使用 `make upstream-merge SOURCE=upstream/master`，沿用上面的验证流程。不要将正式版强行覆盖 vendor/dev。开发 ZIP 与正式 Git 提交可能内容相同而提交不同，仍需核对差异。
+作者 master 用于观察，单独的分支头不能证明正式发布。现有 `make upstream-merge` 只支持有限的来源和起点，无法证明正确组合时不要直接套用。隔离候选应先核对固定提交，再审查冲突、来源与构建脚本，使用 `make upstream-verify` 加对应平台和业务验证。发布权限和发行锁独立管理。
 
 ## 首次校准依据
 
@@ -68,7 +48,7 @@ git rev-parse 'd23ddd0^{tree}'
 
 验收需从干净的对应上游树分别验证原版、仅 Proxy、仅 UTC、两者共存，逐组检查应用、构建、实际功能和回退。UTC 的 GNB 补丁还要注明配套端点及控制面版本。上述四组验证和独立导出尚未实现。私下开发快照的分发范围须与作者核对。
 
-## 前一版 Dev 尚未合入 main 时继续同步
+## Beta 沿前一版 Dev 增量同步
 
 在已验证的上一版 integration/opengnb-<作者提交前12位> 干净工作树执行。先核对作者包完整性和上一版提交。保留独立分支，不在 vendor/dev 上做产品适配。
 
@@ -85,7 +65,7 @@ git commit --no-edit
 git merge-base HEAD vendor/dev
 ```
 
-显式指定 FROM_INTEGRATION=1 时从当前集成分支另建新版分支，核对共同祖先与上次分支名。默认入口仍以 main 为准。此次增量不包含 main 后来的独立提交，正式回主线前另行核对。中止未提交合并可执行 `git merge --abort` 和 `git switch "$previous"`。预演没有新提交时直接结束。
+显式指定 FROM_INTEGRATION=1 时从当前集成分支另建新版分支，核对共同祖先与上次分支名。默认入口仍以 main 为准。此次增量不包含 main 后来的独立提交，产品修复按需独立移植，不将 Dev 合并到 Stable。中止未提交合并可执行 `git merge --abort` 和 `git switch "$previous"`。预演没有新提交时直接结束。
 
 ### 首次融合记录
 

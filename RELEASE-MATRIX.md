@@ -1,4 +1,30 @@
-# GNB release matrix
+# Mynet GNB 1.7.0 · internal candidates
+
+Use `scripts/release-sources.sh` to read `packages/RELEASE-SOURCES` in this worktree.
+Both managed candidates require Probe v1/v2 and Proxy. The standalone distribution
+has a separate feature contract and cannot enter this pipeline.
+
+| Source key | Origin | Product revision | Scope |
+|---|---|---|---|
+| stable | 2026-12-25 Dev, single exception `initial-1.7.0` | 1.7.0.1 | internal |
+| beta | Dev | 1.7.0-beta | internal |
+| main | historical Release | 1.6.9.2 | existing production pin only, no new development |
+
+Read-only checks (no builds, signing or publishing):
+
+```sh
+sh scripts/release-sources.sh verify stable v1.7.0.1
+sh scripts/release-sources.sh verify beta v1.7.0-beta
+python3 scripts/gnb_status.py --channel stable --json
+```
+
+After the author releases 1.7.0, verify the official tag and asset provenance,
+review the source delta against the locked Dev snapshot, integrate from Release,
+remove the one-time exception and revalidate the new revision. Do not retag the
+Beta archive or assume the upstream master branch is a Release. See
+[the maintenance plan](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md).
+
+## Historical single-line pipeline
 
 One channel, one build pipeline. CI never applies patches and never edits functional
 source: it exports the channel's fixed `release_source_commit`, verifies the source
