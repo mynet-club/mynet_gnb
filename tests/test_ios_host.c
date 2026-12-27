@@ -9,7 +9,7 @@ int MynetDnsQueryDomestic(unsigned char *req, int len, unsigned char *out, int c
 
 int main(void) {
     assert(!gnb_ios_is_running());
-    assert(gnb_ios_start(".", ".", -1) == -1);
+    assert(gnb_ios_start(".", ".", -1, NULL, 0) == -1);
     gnb_ios_stop();
     assert(!gnb_ios_is_running());
     return 0;
