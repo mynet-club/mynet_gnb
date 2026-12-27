@@ -47,6 +47,7 @@ class SourceContract(unittest.TestCase):
         row = next(line for line in source.splitlines() if line.startswith("stable|"))
         beta = next(line.split("|") for line in source.splitlines() if line.startswith("beta|"))
         for column, invalid in ((1, "zip-sha256:" + "0"*64), (2, beta[3]), (3, beta[3]),
+                                (3, "90ae65c3c9fca5707b03a56aa9117c464d073ee9"),
                                 (5, "1.7.0.2"), (6, "absent"), (7, "production"), (8, "none")):
             with self.subTest(column=column):
                 fields = row.split("|")

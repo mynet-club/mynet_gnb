@@ -5,5 +5,5 @@
 # See docs/gnb-management.md and scripts/release-sources.sh verify.
 channel|author_identity|local_source_commit|release_source_commit|patch_package|src_version|features_mark|publish|baseline_exception
 main|opengnb/opengnb@1.6.9-4948ca6|4948ca6060e078df31c3a5316e453072d0514196|f5cbfff33a618a14ab3da7ab270768a4a808858f|packages/1.6.8-dev/p1-route-proxy|1.6.9.2|present|production|none
-beta|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|ab9730133ed58ae5b42929c2be7e06fd22016b79|integrated|1.7.0|present|internal|none
-stable|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|90ae65c3c9fca5707b03a56aa9117c464d073ee9|integrated|1.7.0.1|present|internal|initial-1.7.0
+beta|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|feb157b5397575d8cfb28f37cf12f5b64ab21c9e|integrated|1.7.0|present|internal|none
+stable|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|a2a4abd06ffd749605dadf396312fc35970de7ce|integrated|1.7.0.1|present|internal|initial-1.7.0

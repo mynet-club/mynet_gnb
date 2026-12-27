@@ -93,7 +93,7 @@ verify() {
             [ "$tag" = v1.7.0.1 ] && [ "$version" = 1.7.0.1 ] &&
             [ "$exception" = initial-1.7.0 ] &&
             [ "$original" = db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd ] &&
-            [ "$source" = 90ae65c3c9fca5707b03a56aa9117c464d073ee9 ] ||
+            [ "$source" = a2a4abd06ffd749605dadf396312fc35970de7ce ] ||
                 die "unapproved stable baseline" ;;
         *) die "unsupported source channel $ch" ;;
     esac
