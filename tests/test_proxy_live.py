@@ -1,6 +1,8 @@
 """Real TUN regression for the proxy packet filter, run in a private Linux netns.
 
 sudo unshare -n python3 tests/test_proxy_live.py /path/to/gnb-bin [--cycle]
+sudo unshare -n python3 tests/test_proxy_live.py CLIENT --peer-bins EXITS [--fixed-exit 2]
+Peer mode changes exits live unless a fixed node is selected before startup.
 Only loopback and four ephemeral TUNs are needed. No production configuration.
 """
 import argparse
@@ -74,7 +76,7 @@ def traffic(first, count, expected):
                for actual, weight in zip(got, expected)), (got, expected)
 
 
-def run(bins, root, children, cycle):
+def run(bins, root, children, cycle, peer_bins=None, fixed_exit=None):
     assert os.geteuid() == 0 and not os.path.samefile('/proc/self/ns/net', '/proc/1/ns/net')
     assert [name for _, name in socket.if_nameindex()] == ['lo'], 'use unshare -n'
     ip('link', 'set', 'lo', 'up')
@@ -92,13 +94,24 @@ def run(bins, root, children, cycle):
         (d / 'address.conf').write_text(''.join(f'n|{j}|127.0.0.1|3910{j}\n' for j in range(1, 5) if j != i))
         policy(root, i, 'role server\nproxy on\ningress_open on\n')
     policy(root, 1, 'role client\nproxy on\n[default]\nexit 4 w=10 order=0\nexit 2 w=70 order=0\nexit 3 w=20 order=0\n')
+    if fixed_exit:
+        policy(root, 1, f'role client\nproxy on\n[default]\nexit {fixed_exit} w=10 order=0\n')
     for i in range(1, 5):
         d = root / str(i)
         for j in range(1, 5):
             if j != i:
                 os.link(root / str(j) / f'security/{j}.public', d / f'ed25519/{j}.public')
+        host = peer_bins if peer_bins and i != 1 else bins
         with (d / 'log').open('w') as log:
-            children.append(subprocess.Popen([bins / 'gnb', '-c', d], stdout=log, stderr=log))
+            children.append(subprocess.Popen([host / 'gnb', '-c', d], stdout=log, stderr=log))
+
+    if peer_bins:
+        # Old peers do not advertise ingress. Test data delivery separately
+        # from the new heartbeat contract, one selected exit at a time.
+        def direct():
+            assert all(p.poll() is None for p in children)
+            out = subprocess.check_output([bins / 'gnb_ctl', '-b', root / '1/gnb.map', '-c', '-s'], text=True)
+            return out.count("ipv4 Direct Point to Point") == len(EXITS)
 
     def states():
         assert all(p.poll() is None for p in children)
@@ -117,6 +130,16 @@ def run(bins, root, children, cycle):
 
     wait(lambda: (root / '1/gnb.map').exists() and 'p1561' in dict(socket.if_nameindex()).values())
     ip('route', 'add', DEST + '/32', 'dev', 'p1561', 'src', '10.156.56.1')
+    if peer_bins:
+        wait(direct)
+        if fixed_exit:
+            traffic(23000 + fixed_exit * 100, 100, [int(i == fixed_exit) for i in EXITS])
+            return
+        for node in EXITS:
+            policy(root, 1, f'role client\nproxy on\n[default]\nexit {node} w=10 order=0\n')
+            time.sleep(3)
+            traffic(23000 + node * 100, 100, [int(i == node) for i in EXITS])
+        return
     wait(lambda: states() == {n: 'open' for n in EXITS})
     traffic(23000, 3000, [.7, .2, .1])
     if cycle:
@@ -145,14 +168,19 @@ def run(bins, root, children, cycle):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('bins', type=Path)
-    parser.add_argument('--cycle', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cycle', action='store_true')
+    mode.add_argument('--peer-bins', type=Path, help='other version for exits; bins supplies client and ctl')
+    parser.add_argument('--fixed-exit', choices=EXITS, type=int)
     args = parser.parse_args()
+    if args.fixed_exit and not args.peer_bins:
+        parser.error('--fixed-exit requires --peer-bins')
     if not __debug__:
         raise SystemExit('Python assertions must be enabled')
     with tempfile.TemporaryDirectory(prefix='gnb-p1-') as directory:
         children = []
         try:
-            run(args.bins.resolve(), Path(directory), children, args.cycle)
+            run(args.bins.resolve(), Path(directory), children, args.cycle, args.peer_bins.resolve() if args.peer_bins else None, args.fixed_exit)
         finally:
             for child in children:
                 child.terminate()
