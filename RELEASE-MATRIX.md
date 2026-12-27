@@ -1,5 +1,9 @@
 # GNB release matrix
 
+> **2026-12-27 · 现行规划** 见 [MynetGNB 首版与双线维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。Stable 长期跟踪作者正式 Release，受管 1.7.0.1 首次过渡例外。Beta 跟踪作者 Dev。Mynet 1.7.0 双线均须带 Probe，独立开源版不含 Probe。构建前读取指定工作树的 `packages/RELEASE-SOURCES`。下文记录旧单线流程，不可用作现行锁或将 Dev 提升为 Stable 的依据。
+
+## Historical single-line pipeline
+
 One channel, one build pipeline. CI never applies patches and never edits functional
 source: it exports the channel's fixed `release_source_commit`, verifies the source
 identity, builds, checks the binaries, packages and publishes. The single source of truth
