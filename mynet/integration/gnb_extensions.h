@@ -26,5 +26,9 @@ typedef struct {
 } gnb_utc_startup_t;
 int gnb_extensions_utc_startup(struct _gnb_core_t *core, int require_export,
                                gnb_utc_startup_t *out);
+#if defined(GNB_ANDROID_BUILD) && !defined(GNB_NO_UTC)
+/* Host confirmed explicit pause before workers start. Valid for this core only. */
+int gnb_extensions_utc_pause(struct _gnb_core_t *core);
+#endif
 /* Caller owns the live core. Safe while workers update the policy. */
 int gnb_extensions_utc_usage(struct _gnb_core_t *core, uint64_t *tx, uint64_t *rx);

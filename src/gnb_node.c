@@ -532,6 +532,10 @@ void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *a
         in.sin_family = AF_INET;
         in.sin_port = address->port;
         memcpy(&in.sin_addr, address->address.addr4, 4);
+        unsigned start = 0;
+        if (peer && gnb_core->local_node &&
+            gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, peer))
+            start = address->socket_idx;
         for (i=0; i<gnb_core->conf->udp4_socket_num; i++) {
 #ifdef __ANDROID__
             if (gnb_android_core_stopping(gnb_core)) {
@@ -545,7 +549,8 @@ void gnb_send_detect_probe(gnb_core_t *gnb_core, uint64_t peer, gnb_address_t *a
                 gnb_path_unlock(gnb_core->utc_policy);
                 return;
             }
-            sendto(gnb_core->udp_ipv4_sockets[i], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
+            unsigned slot = (start + i) % gnb_core->conf->udp4_socket_num;
+            sendto(gnb_core->udp_ipv4_sockets[slot], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
             gnb_path_unlock(gnb_core->utc_policy);
             if (interval_usec >= 1000) {
                 GNB_SLEEP_MILLISECOND( interval_usec/1000 );

@@ -353,6 +353,7 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
         );
         return;
     }
+    if (gnb_utc_action(gnb_core,nodeid) != GNB_UTC_NATIVE) return;
     uint64_t ticket = gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, nodeid);
     if (ticket || (gnb_core->conf->safe_index && push_addr_frame->data.arg2 == 'P' &&
                    !gnb_ext_probe_allow_full_detect(gnb_core))) {
@@ -364,6 +365,17 @@ static void handle_push_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
             candidate.type = AF_INET;
             candidate.port = push_addr_frame->data.port4_a;
             memcpy(&candidate.address.addr4, push_addr_frame->data.addr4_a, 4);
+#ifdef GNB_IOS_BUILD
+            // A multi-socket POST can put a transient port first. Prefer the
+            // normal listener only when the signed PUSH actually lists it
+            // for this same IPv4 address. Never synthesize an endpoint.
+            if (push_addr_frame->data.port4_b == htons(9016) &&
+                !memcmp(push_addr_frame->data.addr4_a, push_addr_frame->data.addr4_b, 4))
+                candidate.port = push_addr_frame->data.port4_b;
+            else if (push_addr_frame->data.port4_c == htons(9016) &&
+                     !memcmp(push_addr_frame->data.addr4_a, push_addr_frame->data.addr4_c, 4))
+                candidate.port = push_addr_frame->data.port4_c;
+#endif
         } else if (push_addr_frame->data.port6_a) {
             candidate.type = AF_INET6;
             candidate.port = push_addr_frame->data.port6_a;
@@ -488,6 +500,7 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
         if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) {
             continue;
         }
+        if (gnb_utc_action(gnb_core,node->uuid64) != GNB_UTC_NATIVE) continue;
         //自身的频率限制
         if ((ordinary_peer(index_worker_ctx, node->uuid64) ||
              !gnb_ext_probe_first_request(gnb_core, node->uuid64)) &&
@@ -842,6 +855,8 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     index_worker_ctx->index_frame_payload->type = GNB_PAYLOAD_TYPE_INDEX;
     index_worker_ctx->gnb_core = gnb_core;
     load_ordinary(index_worker_ctx);
+    if (index_worker_ctx->ordinary)
+        gnb_ext_probe_ordinary(gnb_core,index_worker_ctx->peers,(unsigned)index_worker_ctx->peer_count);
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_woker_queue_length);
     memory = gnb_heap_alloc(gnb_core->heap, memory_size);
     gnb_worker->ring_buffer_in = gnb_ring_buffer_fixed_init(memory, GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_woker_queue_length);

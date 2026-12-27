@@ -67,7 +67,7 @@ void gnb_extensions_nodes_ready(gnb_core_t *core) {
 
 void gnb_extensions_tick(gnb_core_t *core) {
     gnb_ext_probe_tick(core);
-    if (core->utc_service) gnb_utc_service_poll(core->utc_service);
+    if (core->utc_service && core->utc_policy) gnb_utc_service_poll(core->utc_service);
 }
 
 void gnb_extensions_detach(gnb_core_t *core, int restarting) {
@@ -86,6 +86,24 @@ int gnb_extensions_utc_startup(gnb_core_t *core, int require_export,
     out->applied = svc->managed && !svc->fault && !strcmp(svc->reason, "APPLIED");
     return 0;
 }
+
+#ifdef GNB_ANDROID_BUILD
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+int gnb_extensions_utc_pause(gnb_core_t *core) {
+    gnb_utc_service_t *svc = core ? core->utc_service : NULL;
+    if (!svc || svc->require_local_export || !core->utc_policy) return -1;
+    /* Retain the instance lock and persistent history. Retire only the
+     * previous runtime snapshot so it cannot suppress native discovery. */
+    char path[4096];
+    int n = snprintf(path, sizeof(path), "%s/utc.status", svc->directory);
+    if (n < 0 || (size_t)n >= sizeof(path)) return -1;
+    if (unlink(path) && errno != ENOENT) return -1;
+    core->utc_policy = NULL;
+    return 0;
+}
+#endif
 
 int gnb_extensions_utc_usage(gnb_core_t *core, uint64_t *tx, uint64_t *rx) {
     gnb_utc_table_t *table = core ? core->utc_policy : NULL;

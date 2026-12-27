@@ -2,6 +2,7 @@
 #include <stdint.h>
 struct _gnb_core_t;
 #ifdef GNB_NO_PROBE
+#define gnb_ext_probe_ordinary(c,ids,n) ((void)0)
 #define gnb_ext_probe_init(c,d) ((void)0)
 #define gnb_ext_probe_tick(c) ((void)0)
 #define gnb_ext_probe_discovery(c,p) 1
@@ -10,12 +11,19 @@ struct _gnb_core_t;
 #define gnb_ext_probe_allow_full_detect(c) 1
 #define gnb_ext_probe_consume_budget(c,p) 1
 #else
+void gnb_ext_probe_ordinary(struct _gnb_core_t *, const uint64_t *, unsigned);
 void gnb_ext_probe_init(struct _gnb_core_t *, const char *);
 void gnb_ext_probe_tick(struct _gnb_core_t *);
 int gnb_ext_probe_discovery(struct _gnb_core_t *, uint64_t);
 int gnb_ext_probe_first_request(struct _gnb_core_t *, uint64_t);
 int gnb_ext_probe_pair(struct _gnb_core_t *, uint64_t, uint64_t);
 int gnb_ext_probe_allow_full_detect(struct _gnb_core_t *);
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+struct sockaddr_in;
+uint64_t gnb_ext_probe_ping_candidate(struct _gnb_core_t *, struct sockaddr_in *, uint64_t *);
+int gnb_ext_probe_charge_lan(struct _gnb_core_t *, uint64_t, uint64_t);
+int gnb_ext_probe_charge_ping(struct _gnb_core_t *, uint64_t, uint64_t);
+#endif
 int gnb_ext_probe_consume_budget(struct _gnb_core_t *, uint64_t);
 #endif
 

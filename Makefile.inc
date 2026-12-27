@@ -134,4 +134,7 @@ GNB_ES_OBJS   += ./src/es/gnb_es_platform.o
 
 .DEFAULT_GOAL := all
 
+# Every worker must agree on the in-memory queue entry layout.
+$(filter %worker.o,$(GNB_CORE_OBJS)): ./src/gnb_worker_queue_data.h
+
 include mynet/extensions.mk

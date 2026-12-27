@@ -44,7 +44,7 @@ int main(void) {
     FILE *marker = fopen("probe.enabled", "w");
     assert(marker && !fclose(marker));
     FILE *lease = fopen("probe.policy", "w");
-    assert(lease && fprintf(lease, "probe-v1 %lld 1\n7 42\n", (long long)time(NULL) + 5) > 0);
+    assert(lease && fprintf(lease, "probe-v2 %lld 3\n7 42 0\n7 43 101\n7 44 103\n", (long long)time(NULL) + 5) > 0);
     assert(!fclose(lease));
     gnb_ext_probe_init(&core, ".");
 #ifdef GNB_NO_PROBE
@@ -61,6 +61,33 @@ int main(void) {
     assert(gnb_ext_probe_consume_budget(&core, 42));
     assert(gnb_ext_probe_consume_budget(&core, 42));
     assert(!gnb_ext_probe_consume_budget(&core, 42));
+    /* A five-socket client must reach the last socket despite a burst
+     * limit of two, with the same signed candidate on every attempt. */
+    static gnb_node_t cold;
+    cold.uuid64 = 43;
+    gnb_address_t exact = {0}, result = {0};
+    exact.type = AF_INET;
+    exact.port = htons(30303);
+    conf.udp4_socket_num = 5;
+    gnb_ext_probe_enqueue(&core, &cold, 101, 1, 1, &exact);
+    static gnb_node_t other;
+    other.uuid64 = 44;
+    gnb_ext_probe_enqueue(&core, &other, 103, 1, 1, &exact);
+    usleep(110000);
+    for (unsigned k = 0; k < 3; k++) {
+        if (k) usleep(160000);
+        assert(gnb_ext_probe_due(&core, &result) == 43);
+        assert(result.socket_idx == k * 2 && result.port == exact.port);
+        assert(gnb_ext_probe_consume_budget(&core,43));
+        assert(gnb_ext_probe_consume_budget(&core,43));
+        assert(!gnb_ext_probe_due(&core,&result));
+        usleep(120000);
+        assert(gnb_ext_probe_due(&core,&result) == 44);
+        assert(result.socket_idx == k*2 && result.port == exact.port);
+        assert(gnb_ext_probe_consume_budget(&core,44));
+        assert(gnb_ext_probe_consume_budget(&core,44));
+    }
+    conf.udp4_socket_num = 0;
     core.local_node = NULL;
 #endif
     assert(!remove("probe.enabled") && !remove("probe.policy"));
@@ -87,6 +114,13 @@ int main(void) {
     struct sockaddr_in local = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     assert(!bind(core.udp_ipv4_sockets[0], (struct sockaddr *)&local, sizeof(local)));
     warm.uuid64 = 1002;
+    static gnb_node_t ordinary;
+    ordinary.uuid64 = 43;
+    uint64_t ordinary_ids[] = {43};
+    gnb_ext_probe_ordinary(&core, ordinary_ids, 1);
+    assert(!gnb_ext_probe_ticket(&core,7,43));
+    assert(!gnb_ext_probe_use_fwd(&core,&ordinary,&warm));
+    gnb_ext_probe_need(&core,&ordinary);
     core.index_node_ring.num = 2;
     core.index_node_ring.nodes[0] = &candidate;
     core.index_node_ring.nodes[1] = &warm;

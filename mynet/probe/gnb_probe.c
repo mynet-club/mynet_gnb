@@ -1,4 +1,7 @@
 #include "gnb.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include "gnb_probe_hooks.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -15,7 +18,12 @@ struct job {
     gnb_node_t *node;
     gnb_address_t candidate;
     uint64_t ticket, due, end, forget;
-    unsigned remaining, packets, confirm, late, reserve;
+    unsigned remaining, packets, confirm, late, reserve, next_socket;
+#ifdef GNB_IOS_BUILD
+    uint16_t signed_listener;
+    unsigned signed_attempts;
+    uint64_t signed_due;
+#endif
     uint64_t first_target, latest_target;
     uint64_t last_reply, confirm_until;
 };
@@ -32,10 +40,17 @@ struct path_check {
     unsigned attempts;
 };
 struct gnb_probe {
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+    uint64_t ping_ticket[MAX_JOBS];
+    unsigned ping_cursor;
+    struct { uint64_t peer, ticket, until; } lan_sent[MAX_JOBS];
+#endif
+    uint64_t ordinary[128];
+    unsigned ordinary_count;
     struct path_check checks[MAX_JOBS];
-    unsigned cursor;
+    unsigned cursor, due_cursor;
     int additive;
-    struct { uint64_t peer, ticket, until, retry; } requested[MAX_JOBS];
+    struct { uint64_t peer, ticket, until, retry; unsigned repairs; } requested[MAX_JOBS];
     struct mapping current, previous;
     uint64_t denied_pair, last_sample;
     char path[PATH_MAX], need_path[PATH_MAX];
@@ -170,8 +185,23 @@ void gnb_ext_probe_tick(gnb_core_t *c) {
     free(next);
 }
 
+/* Called once before the workers start, only for a validated ordinary
+ * partition. Ordinary nodes retain native routing even with a warm FWD. */
+void gnb_ext_probe_ordinary(gnb_core_t *c, const uint64_t *ids, unsigned count) {
+    struct gnb_probe *p = c->probe;
+    if (!p || !ids || count > sizeof(p->ordinary)/sizeof(p->ordinary[0])) return;
+    memcpy(p->ordinary,ids,count*sizeof(*ids));
+    p->ordinary_count = count;
+}
+
+static int native_only(const struct gnb_probe *p, uint64_t id) {
+    for (unsigned i=0; i<p->ordinary_count; ++i)
+        if (id == p->ordinary[i]) return 1;
+    return 0;
+}
+
 static struct pair *lookup(struct gnb_probe *p, uint64_t a, uint64_t b, uint64_t now) {
-    if (now >= p->deadline) return 0;
+    if (now >= p->deadline || native_only(p,a) || native_only(p,b)) return 0;
     for (unsigned i = 0; i < p->count; i++) {
         struct pair x = p->pairs[i];
         if ((a == x.a && b == x.b) || (a == x.b && b == x.a)) return &p->pairs[i];
@@ -209,13 +239,17 @@ int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
                 if (p->requested[i].ticket != pair->ticket) {
                     free_slot = i;
                 } else if (p->requested[i].retry && now >= p->requested[i].retry) {
-                    /* UDP REQUEST may precede POST. One repair before the
-                     * normal 39s interval, only while still authorized and
-                     * without a verified PUSH. Never restart a job. */
-                    p->requested[i].retry = 0;
+                    /* A listener can miss the first burst while its
+                     * policy is arriving. Request a second signed rendezvous
+                     * even with an existing job. No new packet budget. */
+                    unsigned step = ++p->requested[i].repairs;
+                    p->requested[i].retry = step < 3 ? now + (step == 1 ? 4000000 : 8000000) : 0;
                     retry = 1;
-                    for (unsigned j = 0; j < MAX_JOBS; j++)
-                        if (p->jobs[j].ticket == pair->ticket) retry = 0;
+                    for (unsigned j = 0; j < MAX_JOBS; ++j) {
+                        struct job *job = &p->jobs[j];
+                        if (job->ticket != pair->ticket) continue;
+                        if (step > 1 || (pair->ticket & 1)) retry = 0;
+                    }
                 }
                 break;
             }
@@ -225,7 +259,8 @@ int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
             p->requested[free_slot].peer = peer;
             p->requested[free_slot].ticket = pair->ticket;
             p->requested[free_slot].until = now + 90000000;
-            p->requested[free_slot].retry = now + 2000000;
+            p->requested[free_slot].repairs = 0;
+            p->requested[free_slot].retry = now + 2500000;
         }
     }
     pthread_mutex_unlock(&lock);
@@ -234,15 +269,127 @@ int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
 
 int gnb_ext_probe_allow_full_detect(gnb_core_t *c) { return !c->probe; }
 
+static int direct(gnb_node_t *n);
+
+static void refill_budget(struct gnb_probe *p, uint64_t now) {
+    p->credit += now - p->refill;
+    p->refill = now;
+    if (p->credit > 100000) p->credit = 100000;
+}
+
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+/* A local, same-account hint uses a native signed challenge. Never
+ * depend on reception of the unrelated UDP ECHO or on the DETECT burst.
+ * Require a live pair at send time and bound retries across renewals. */
+int gnb_ext_probe_charge_lan(gnb_core_t *c,uint64_t peer,uint64_t ticket) {
+    struct gnb_probe *p = c->probe;
+    if (!p || !c->local_node || !ticket) return 0;
+    pthread_mutex_lock(&lock);
+    uint64_t now = now_us();
+    struct pair *pair = lookup(p,c->local_node->uuid64,peer,now);
+    refill_budget(p,now);
+    unsigned slot = MAX_JOBS;
+    for (unsigned i=0;i<MAX_JOBS;i++) {
+        if (p->lan_sent[i].peer == peer) {
+            slot = p->lan_sent[i].ticket == ticket || now < p->lan_sent[i].until ? MAX_JOBS : i;
+            break;
+        }
+        if (!p->lan_sent[i].peer || now >= p->lan_sent[i].until) slot = i;
+    }
+    int ok = slot < MAX_JOBS && pair && pair->ticket == ticket && p->credit >= 50000;
+    if (ok) {
+        p->lan_sent[slot].peer = peer;
+        p->lan_sent[slot].ticket = ticket;
+        p->lan_sent[slot].until = now + 90000000;
+        p->credit -= 50000;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+/* With a fresh socket the peer can still have the previous mapping marked
+ * direct. Allow two spaced confirmations inside the SAME live grant and
+ * the existing packet budget. Never retry a listener or a completed job. */
+static int signed_ping_due(struct gnb_probe *p, unsigned i, uint64_t now) {
+    struct job *j = &p->jobs[i];
+#ifdef GNB_IOS_BUILD
+    return j->signed_attempts < 3 && now >= j->signed_due && !direct(j->node);
+#else
+    (void)now;
+    return p->ping_ticket[i] != j->ticket;
+#endif
+}
+
+/* Public confirmation always uses the exact signed PUSH destination. */
+uint64_t gnb_ext_probe_ping_candidate(gnb_core_t *c, struct sockaddr_in *dst, uint64_t *ticket) {
+    struct gnb_probe *p = c->probe;
+    if (!p || !c->local_node) return 0;
+    pthread_mutex_lock(&lock);
+    uint64_t now = now_us(), peer = 0;
+    for (unsigned k=0; k<MAX_JOBS; ++k) {
+        unsigned i = (p->ping_cursor + k) % MAX_JOBS;
+        struct job *j = &p->jobs[i];
+        if (!j->node || j->candidate.type != AF_INET || now >= j->forget ||
+            !signed_ping_due(p,i,now)) continue;
+        uint32_t ip;
+        memcpy(&ip, j->candidate.address.addr4, 4);
+        struct mapping *m = p->current.external ? &p->current : &p->previous;
+        if (!ip || (!m->conflict && ip == m->external && c->now_time_sec <= m->start + 75)) continue;
+        {
+            /* The far end may still hold a PONG from before our restart,
+             * so it has no active DETECT reply job. A signed native PING
+             * can be answered even then. Only an initiator can send it. */
+            int larger = c->local_node->uuid64 > j->node->uuid64;
+            if (!(j->ticket & 1) && larger != !!(j->ticket & 2)) continue;
+            if (now < j->due || direct(j->node) || !j->packets) continue;
+            dst->sin_addr.s_addr = ip;
+            dst->sin_port = j->candidate.port;
+#ifdef GNB_IOS_BUILD
+            if (j->signed_listener) dst->sin_port = j->signed_listener;
+#endif
+        }
+        *ticket = j->ticket;
+        struct pair *pair = lookup(p,c->local_node->uuid64,j->node->uuid64,now);
+        if (pair && pair->ticket == j->ticket) { p->ping_cursor = (i+1)%MAX_JOBS; peer = j->node->uuid64; break; }
+    }
+    pthread_mutex_unlock(&lock);
+    return peer;
+}
+
+int gnb_ext_probe_charge_ping(gnb_core_t *c, uint64_t peer, uint64_t ticket) {
+    struct gnb_probe *p = c->probe;
+    if (!p || !c->local_node) return 0;
+    pthread_mutex_lock(&lock);
+    uint64_t now = now_us();
+    struct pair *pair = lookup(p,c->local_node->uuid64,peer,now);
+    refill_budget(p,now);
+    int ok = 0;
+    for (unsigned i=0; pair && pair->ticket && p->credit >= 50000 && i<MAX_JOBS; ++i) {
+        struct job *j = &p->jobs[i];
+        if (pair->ticket != ticket || j->packets >= 30 || pair->ticket != j->ticket || !j->node || j->node->uuid64 != peer ||
+            !signed_ping_due(p,i,now) || now >= j->forget) continue;
+#ifdef GNB_IOS_BUILD
+        j->signed_due = now + (++j->signed_attempts == 1 ? 4000000 : 14000000);
+#else
+        p->ping_ticket[i] = pair->ticket;
+#endif
+        ++j->packets;
+        p->credit -= 50000;
+        ok = 1;
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+#endif
+
 /* One bucket per core. Charge each socket send. 20/s, burst two. */
 static int charge(gnb_core_t *c, uint64_t peer, const gnb_address_t *reply, uint64_t stamp, uint64_t wall) {
     struct gnb_probe *p = c->probe;
     if (!p) return 1;
     pthread_mutex_lock(&lock);
     uint64_t now = now_us();
-    p->credit += now - p->refill;
-    p->refill = now;
-    if (p->credit > 100000) p->credit = 100000;
+    refill_budget(p,now);
     struct pair *pair = c->local_node ? lookup(p, c->local_node->uuid64, peer, now) : NULL;
     int ok = p->credit >= 50000 && (pair || p->additive);
     if (ok && pair && pair->ticket) {
@@ -313,6 +460,7 @@ static int measured(gnb_node_t *n, uint64_t now) {
 int gnb_ext_probe_use_fwd(gnb_core_t *c, gnb_node_t *dst, gnb_node_t *fwd) {
     if (!c->probe || !c->conf->safe_index || !dst || !fwd || dst == fwd ||
         !measured(fwd, c->now_time_sec)) return 0;
+    if (native_only(c->probe,dst->uuid64)) return 0;
     if (!measured(dst, c->now_time_sec)) return 1;
     if (c->conf->lite_mode || (dst->node_relay_mode & GNB_NODE_RELAY_FORCE)) return 0;
     int fallback = 0;
@@ -354,7 +502,7 @@ void gnb_ext_probe_pong(gnb_core_t *c, gnb_node_t *node, uint64_t challenge) {
 /* Only local TUN traffic can request a grant. Packet workers never do file I/O. */
 void gnb_ext_probe_need(gnb_core_t *c, gnb_node_t *node) {
     struct gnb_probe *p = c->probe;
-    if (!p || !p->need_path[0] || !c->conf->safe_index || !node || measured(node, c->now_time_sec)) return;
+    if (!p || !p->need_path[0] || !c->conf->safe_index || !node || native_only(p,node->uuid64) || measured(node, c->now_time_sec)) return;
     uint64_t now = now_us();
     pthread_mutex_lock(&lock);
     struct demand *slot = NULL;
@@ -493,6 +641,15 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
         for (unsigned i = 0; i < MAX_JOBS; i++) {
             struct job *j = &p->jobs[i];
             if (j->ticket == id) {
+#ifdef GNB_IOS_BUILD
+                // A later PUSH may list the listener after the first burst.
+                // Preserve the job, role, deadline and number of sends.
+                if (j->node == node && now < j->forget && target >= j->first_target &&
+                    j->candidate.type == AF_INET && addr->type == AF_INET &&
+                    addr->port == htons(9016) &&
+                    !memcmp(j->candidate.address.addr4, addr->address.addr4, 4))
+                    j->signed_listener = addr->port;
+#endif
                 /* A one-way initiator may get its grant a heartbeat before
                  * the listener. Spend the reserved sends only on a later
                  * signed PUSH, never renew the ticket or its packet budget. */
@@ -504,6 +661,11 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
                         slot = NULL;
                         break;
                     }
+#ifdef GNB_IOS_BUILD
+                    if (addr->type != AF_INET || j->candidate.type != AF_INET ||
+                        memcmp(j->candidate.address.addr4,addr->address.addr4,4))
+                        j->signed_listener = 0;
+#endif
                     j->candidate = *addr;
                     j->due = now + (target > wall ? target - wall : 0);
                     j->end = j->due + 2500000;
@@ -517,6 +679,10 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
         }
     }
     if (slot) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO,"GnbRendezvous","push peer=%u role=%u",
+            (unsigned)(node->uuid64 % 100000), (unsigned)((id & 1) ? 2 : ((c->local_node->uuid64 > node->uuid64) == !!(id & 2))));
+#endif
         memset(slot, 0, sizeof(*slot));
         slot->ticket = id;
         slot->node = node;
@@ -545,7 +711,9 @@ uint64_t gnb_ext_probe_due(gnb_core_t *c, gnb_address_t *out) {
     if (!p || !c->local_node) return 0;
     pthread_mutex_lock(&lock);
     uint64_t now = now_us(), peer = 0;
-    for (unsigned i = 0; i < MAX_JOBS; i++) {
+    refill_budget(p,now);
+    for (unsigned k = 0; k < MAX_JOBS; k++) {
+        unsigned i = (p->due_cursor+k) % MAX_JOBS;
         struct job *j = &p->jobs[i];
         if (!j->end) continue;
         struct pair *pair = lookup(p, c->local_node->uuid64, j->node->uuid64, now);
@@ -562,7 +730,17 @@ uint64_t gnb_ext_probe_due(gnb_core_t *c, gnb_address_t *out) {
             continue;
         }
         if (!j->remaining || now < j->due) continue;
+        /* Every socket is charged by the sender. Do not burn an entire
+         * round of the next peer when an earlier one drained the bucket. */
+        if (p->credit < 50000 || j->packets >= 30) continue;
+        p->due_cursor = (i+1) % MAX_JOBS;
         *out = j->candidate;
+        /* The shared bucket admits at most two sockets per turn. Give
+         * later sockets a turn without changing the signed destination. */
+        if (out->type == AF_INET && c->conf && c->conf->udp4_socket_num > 2) {
+            out->socket_idx = j->next_socket % c->conf->udp4_socket_num;
+            j->next_socket += 2;
+        }
         peer = j->node->uuid64;
         --j->remaining;
         j->due = now + 250000;
