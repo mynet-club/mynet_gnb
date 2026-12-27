@@ -3,13 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ios=${IOS_ROOT:-../mynet_ios}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/scripts"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+work="$tmp/mynet_ios"
+# The bridge includes shared mobile headers relative to its sibling Agent.
+mkdir -p "$work/scripts" "$tmp/mynet_agent/shared"
+cp -R "$ios/../mynet_agent/shared/mobilegnb" "$tmp/mynet_agent/shared/"
 cp "$ios/scripts/build_gnb_ios.sh" "$work/scripts/"
 cp -R "$ios/native" "$work/"
 export MYNET_GNB_ROOT="$PWD"
-flags=(-DGNB_IOS_BUILD=1 -DNO_GZIP=1 -Isrc -Ilibs -Ilibs/zlib -Imynet/integration -Imynet/proxy -Imynet/utc -I"$ios/native")
+flags=(-DGNB_IOS_BUILD=1 -DNO_GZIP=1 -Isrc -Ilibs -Ilibs/zlib -Imynet/integration -Imynet/proxy -Imynet/utc -Imynet/probe -I"$ios/native")
 for mode in host iphoneos iphonesimulator; do
     bash "$work/scripts/build_gnb_ios.sh" "$mode"
     case "$mode" in
