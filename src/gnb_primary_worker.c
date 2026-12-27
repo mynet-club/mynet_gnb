@@ -431,6 +431,8 @@ static gnb_worker_queue_data_t* make_worker_receive_queue_data(gnb_core_t *gnb_c
     receive_queue_data->type = GNB_WORKER_QUEUE_DATA_TYPE_NODE_IN;
     memcpy(&receive_queue_data->data.node_in.node_addr_st, node_addr, sizeof(gnb_sockaddress_t));
     receive_queue_data->data.node_in.socket_idx = socket_idx;
+    receive_queue_data->data.node_in.received_usec =
+        payload->type == GNB_PAYLOAD_TYPE_NODE ? gnb_timestamp_usec() : 0;
     memcpy(&receive_queue_data->data.node_in.payload_st, payload, payload_size);
     return receive_queue_data;
 }
