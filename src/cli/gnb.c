@@ -24,6 +24,9 @@
 
 #include "gnb.h"
 #include "gnb_extensions.h"
+#ifdef GNB_OPENWRT_BUILD
+#include "gnb_openwrt_suite.h"
+#endif
 #include "gnb_core.h"
 #include "gnb_arg_list.h"
 #include "gnb_exec.h"
@@ -590,6 +593,13 @@ int main (int argc,char *argv[]) {
             //加载 node.conf
             local_node_file_config(conf);
         }
+#ifdef GNB_OPENWRT_BUILD
+        if (!gnb_openwrt_suite_ready(conf->map_file)) {
+            fprintf(stderr, "Cannot verify GNB suite ownership before opening control block\n");
+            free(conf);
+            return 1;
+        }
+#endif
         conf->restore = GNB_CORE_NEW;
         gnb_core = gnb_core_create(conf);
     } else {
