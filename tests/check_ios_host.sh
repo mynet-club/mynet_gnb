@@ -11,6 +11,8 @@ cp -R "$ios/../mynet_agent/shared/mobilegnb" "$sandbox/mynet_agent/shared/"
 cp "$ios/scripts/build_gnb_ios.sh" "$work/scripts/"
 cp -R "$ios/native" "$work/"
 export MYNET_GNB_ROOT="$PWD"
+# This standalone bridge test links without the app’s embedded UTC daemon.
+export MYNET_EMBED_UTCD=${MYNET_EMBED_UTCD:-0}
 flags=(-DGNB_IOS_BUILD=1 -DNO_GZIP=1 -Isrc -Ilibs -Ilibs/zlib -Imynet/integration -Imynet/proxy -Imynet/utc -I"$ios/native")
 for mode in host iphoneos iphonesimulator; do
     bash "$work/scripts/build_gnb_ios.sh" "$mode"

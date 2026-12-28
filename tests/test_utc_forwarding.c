@@ -222,7 +222,25 @@ int main(void) {
     paths(DIRECT);
     core.utc_policy = &table;
     paths(DIRECT);
+    conf.udp_socket_type = GNB_ADDR_TYPE_IPV6;
+    gnb_p2p_forward_payload_to_node(&core, &dst, packet);
+    expect(NONE); /* A known IPv4 address must not bypass IPv6-only mode. */
+    conf.udp_socket_type = GNB_ADDR_TYPE_IPV4;
     check_uf_send(1);
+    gnb_pf_ctx_t ctx = {0};
+    ctx.dst_node = &dst;
+    ctx.fwd_payload = packet;
+    core.now_time_sec += 5;
+    assert(gnb_unified_forwarding_tun(&core, &ctx) == 1);
+    expect(RELAY);
+    assert(dst.unified_forwarding_node_ts_sec == 100);
+    packet->sub_type = 0;
+    gnb_payload16_set_size(packet, 48);
+    core.now_time_sec += GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC + 1;
+    assert(gnb_unified_forwarding_tun(&core, &ctx) < 0);
+    assert(!dst.unified_forwarding_nodeid);
+    expect(NONE);
+    puts("PASS IPv6-only isolation and relay expiry during sends");
     apply(1, 7, 0);
     assert(gnb_utc_action(&core, 7) == GNB_UTC_FORWARD);
     paths(EXPORT);

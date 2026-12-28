@@ -26,13 +26,13 @@ file-log-level 0
             if d != other:
                 shutil.copy(other/'security'/f'{other.name}.public',d/'ed25519')
 
-def start(root,n,policy):
+def start(root,n,policy,binary="./gnb"):
     d=root/str(n)
     env=os.environ.copy()
     env.pop('MYNET_PROBE_POLICY', None)
     if policy: env['MYNET_PROBE_POLICY']=str(policy)
     with (d/'log').open('w') as log:
-        return subprocess.Popen(['./gnb','-c',d],stdout=log,stderr=log,env=env)
+        return subprocess.Popen([binary,'-c',d],stdout=log,stderr=log,env=env)
 
 def capture():
     s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(3))

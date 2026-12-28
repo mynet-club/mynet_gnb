@@ -629,16 +629,7 @@ int main (int argc,char *argv[]) {
     if ( 0 == gnb_core->conf->public_index_service ) {
         gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
         if ( 0 != gnb_core_start(gnb_core) ) {
-            #ifdef __UNIX_LIKE_OS__
-            if ( '\0' != gnb_core->conf->pid_file[0] ) {
-                unlink(gnb_core->conf->pid_file);
-            }
-            #endif
-            gnb_core_release(gnb_core);
-            #ifdef _WIN32
-            WSACleanup();
-            #endif
-            return 1;
+            goto start_failed;
         }
     } else {
         gnb_core_index_service_start(gnb_core);
@@ -726,7 +717,7 @@ primary_process_loop:
         //这里又开始多线程了
         if ( 0 != gnb_core_start(gnb_core) ) {
             GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "hot restart gnb_core_start failed!\n");
-            exit(1);
+            goto start_failed;
         }
         gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
         #ifdef __UNIX_LIKE_OS__
@@ -756,4 +747,17 @@ finish:
     WSACleanup();
     #endif
     return 0;
+
+start_failed:
+    /* TUN open failed before workers started. Do not stop unstarted workers. */
+    #ifdef __UNIX_LIKE_OS__
+    if ( '\0' != gnb_core->conf->pid_file[0] ) {
+        unlink(gnb_core->conf->pid_file);
+    }
+    #endif
+    gnb_core_release(gnb_core);
+    #ifdef _WIN32
+    WSACleanup();
+    #endif
+    return 1;
 }
