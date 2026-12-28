@@ -77,7 +77,13 @@ static void create_keypair(gnb_uuid_t uuid64, const char *private_key_file, cons
 }
 
 
+#ifdef GNB_SUITE_ID
+#include "../../mynet/integration/gnb_openwrt_build.h"
+#endif
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
 
     static struct option long_options[] = {
       { "create",      no_argument,       0, 'c' },

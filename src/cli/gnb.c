@@ -25,6 +25,9 @@
 #include "gnb.h"
 #include "gnb_extensions.h"
 #ifdef GNB_OPENWRT_BUILD
+#ifdef GNB_SUITE_ID
+#include "gnb_openwrt_build.h"
+#endif
 #include "gnb_openwrt_suite.h"
 #endif
 #include "gnb_core.h"
@@ -540,6 +543,13 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
         #ifdef _WIN32
         Sleep(1000);
         #endif
+#ifdef GNB_SUITE_ID
+        if (!gnb_core->conf->public_index_service &&
+            (!suite_check_files(0) || !gnb_openwrt_suite_ready(gnb_core->conf->map_file))) {
+            fprintf(stderr, "GNB suite changed while running, stopping node\n");
+            gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+        }
+#endif
         if ( GNB_CORE_FLAG_START != gnb_core->ctl_block->core_zone->gnb_core_flag ) {
             break;
         }
@@ -572,6 +582,9 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
 }
 
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
     gnb_conf_t *conf;
 	char *old_map_file;
 	char *map_file;
@@ -594,7 +607,7 @@ int main (int argc,char *argv[]) {
             local_node_file_config(conf);
         }
 #ifdef GNB_OPENWRT_BUILD
-        if (!gnb_openwrt_suite_ready(conf->map_file)) {
+        if (!suite_hooks_ready(conf->conf_dir) || !gnb_openwrt_suite_ready(conf->map_file)) {
             fprintf(stderr, "Cannot verify GNB suite ownership before opening control block\n");
             free(conf);
             return 1;

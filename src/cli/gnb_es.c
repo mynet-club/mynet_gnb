@@ -147,7 +147,13 @@ static void setup_log_ctx(gnb_log_ctx_t *log_ctx, char *log_udp_sockaddress4_str
     return;
 }
 
+#ifdef GNB_SUITE_ID
+#include "../../mynet/integration/gnb_openwrt_build.h"
+#endif
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
     char *ctl_block_file = NULL;
     char *pid_file = NULL;
     char *wan_address6_file = NULL;
