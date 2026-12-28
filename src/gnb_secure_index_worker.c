@@ -622,6 +622,8 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     gnb_uuid_t src_uuid64 = gnb_ntohll(detect_addr_frame->data.src_uuid64);
     if (gnb_utc_action(gnb_core, src_uuid64) != GNB_UTC_NATIVE) return;
     gnb_uuid_t dst_uuid64 = gnb_ntohll(detect_addr_frame->data.dst_uuid64);
+    /* 设计定论：校验 src_uuid64 与 dst_uuid64 == local_node->uuid64 防止跨节点重放；
+     * 为兼容未部署 NTP 同步的嵌入式设备时钟偏差，有意不对 src_ts_usec 做严格单调或时间窗口拦截。 */
     if ( src_uuid64 != node_uuid64 || dst_uuid64 != gnb_core->local_node->uuid64 ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_WORKER, "handle_detect_addr_frame error invalid src=%llu dst=%llu local=%llu node_uuid64=%llu %s\n",
                  src_uuid64,

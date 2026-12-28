@@ -181,7 +181,7 @@ void gnb_add_temp_cidr_routenode_ring(gnb_core_t *gnb_core, gnb_cidr_route_table
         return;
     }
     if ( 0 == prefix_len ) {
-        // 0.0.0.0 (/0) 不建表
+        /* 设计定论：有意跳过 0.0.0.0/0 不建 CIDR 表，防止错误配置接管宿主机全局默认路由 */
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "cidr route skip /0 default mask subnet=%s node=%llu\n",
                  GNB_IN4_ADDR_PLAINTEXT1(&tun_subnet_addr4), node->uuid64);
         return;
@@ -765,6 +765,11 @@ int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *pa
     return rc;
 }
 
+/*
+ * 设计定论（UDP 发后即忘语义）：
+ * UDP sendto() 成功与否仅反映本机内核发包队列状态，无法判断远端是否可达；
+ * 本函数与调用方有意不依据 sendto() 返回值做重路由或回退分支判断，连通性统一由控制面 PING/PONG 维护。
+ */
 static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
     if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
     gnb_address_list_t *static_address_list;

@@ -246,27 +246,21 @@ static int open_tun_openbsd(gnb_core_t *gnb_core) {
 
 static int read_tun_openbsd(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     ssize_t rlen;
-    u_int32_t type;
+    uint32_t type;
     struct iovec iv[2];
-    struct ip *iph;
-    iph = (struct ip *) buf;
-    if (iph->ip_v == 6) {
-        type = htonl(AF_INET6);
-    } else {
-        type = htonl(AF_INET);
-    }
+
     iv[0].iov_base = (char *)&type;
-    iv[0].iov_len = sizeof (type);
+    iv[0].iov_len  = sizeof(type);
     iv[1].iov_base = buf;
-    iv[1].iov_len = buf_size;
+    iv[1].iov_len  = buf_size;
     rlen = readv(gnb_core->tun_fd, iv, 2);
-    if (-1==rlen) {
-        return rlen;
-    }
-    if ( rlen - sizeof(u_int32_t) <=0 ) {
+    if ( -1 == rlen ) {
         return -1;
     }
-    return rlen - sizeof(u_int32_t);
+    if ( rlen - (ssize_t)sizeof(uint32_t) <= 0 ) {
+        return -1;
+    }
+    return (int)(rlen - (ssize_t)sizeof(uint32_t));
 }
 
 static int write_tun_openbsd(gnb_core_t *gnb_core, void *buf, size_t buf_size) {

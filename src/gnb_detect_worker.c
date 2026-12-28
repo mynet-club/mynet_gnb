@@ -176,14 +176,14 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
         }
         time_difference = detect_worker_ctx->now_time_sec - node->last_push_addr_sec;
         if ( time_difference > GNB_DETECT_PUSH_ADDRESS_INTERVAL_SEC ) {
-            GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] status=%d time_difference(%"PRIu64") > GNB_DETECT_PUSH_ADDRESS_INTERVAL_SEC(%"PRIu64") last_push_addr_sec=%"PRIu64"\n", 
-                     gnb_core->local_node->uuid64, node->uuid64, node->udp_addr_status, time_difference, GNB_DETECT_PUSH_ADDRESS_INTERVAL_SEC, node->last_push_addr_sec);
+            GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] status=%d time_difference(%llu) > GNB_DETECT_PUSH_ADDRESS_INTERVAL_SEC(%llu) last_push_addr_sec=%llu\n",
+                     gnb_core->local_node->uuid64, node->uuid64, node->udp_addr_status, (gnb_uint64_t)time_difference, (gnb_uint64_t)GNB_DETECT_PUSH_ADDRESS_INTERVAL_SEC, (gnb_uint64_t)node->last_push_addr_sec);
             continue;
         }
         full_detect_time_difference = detect_worker_ctx->now_time_sec - node->last_full_detect_sec;
         if ( full_detect_time_difference < gnb_core->conf->full_detect_interval_sec ) {
-            GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] status=%d full_detect_time_difference(%"PRIu64") < full_detect_interval_sec(%"PRIu64") last_full_detect_sec=%"PRIu64"\n", 
-                     gnb_core->local_node->uuid64, node->uuid64, node->udp_addr_status, full_detect_time_difference, gnb_core->conf->full_detect_interval_sec, node->last_full_detect_sec);
+            GNB_LOG5(gnb_core->log, GNB_LOG_ID_DETECT_WORKER, "Skip Detect [%llu]->[%llu] status=%d full_detect_time_difference(%llu) < full_detect_interval_sec(%llu) last_full_detect_sec=%llu\n",
+                     gnb_core->local_node->uuid64, node->uuid64, node->udp_addr_status, (gnb_uint64_t)full_detect_time_difference, (gnb_uint64_t)gnb_core->conf->full_detect_interval_sec, (gnb_uint64_t)node->last_full_detect_sec);
             continue;
         }
 #ifdef __ANDROID__

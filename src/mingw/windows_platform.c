@@ -47,7 +47,7 @@ int gnb_exec(char *app_filename, char *current_path, gnb_arg_list_t *gnb_arg_lis
     gnb_arg_string[0] = '\0';
     rc = gnb_arg_list_to_string(gnb_arg_list, gnb_arg_string, GNB_ARG_STRING_MAX_SIZE);
     if ( rc < 0 ) {
-        gnb_arg_string[0] = '\0';
+        return -1;
     }
     if ( flag & GNB_EXEC_BACKGROUND ) {
         si.wShowWindow = SW_HIDE;

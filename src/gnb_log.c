@@ -156,18 +156,22 @@ void gnb_logf(gnb_log_ctx_t *log, uint8_t log_type, uint8_t log_id, uint8_t leve
     p = log_string;
     gnb_now_timef("%y-%m-%d %H:%M:%S", now_time_string, GNB_TIME_STRING_MAX);
     len = snprintf(p, GNB_LOG_LINE_MAX, "%s %s ", now_time_string, log->config_table[log_id].log_name);
-    log_string_len = len;
-    if ( log_string_len > GNB_LOG_LINE_MAX ) {
+    if ( len < 0 || len >= GNB_LOG_LINE_MAX ) {
         return;
     }
+    log_string_len = len;
     p += log_string_len;
     va_list ap;
     va_start(ap, format);
-    len = vsnprintf(p, GNB_LOG_LINE_MAX-log_string_len, format, ap);
+    len = vsnprintf(p, GNB_LOG_LINE_MAX - log_string_len, format, ap);
     va_end(ap);
-    log_string_len += len;
-    if ( log_string_len > GNB_LOG_LINE_MAX ) {
+    if ( len < 0 ) {
         return;
+    }
+    if ( log_string_len + len >= GNB_LOG_LINE_MAX ) {
+        log_string_len = GNB_LOG_LINE_MAX - 1;
+    } else {
+        log_string_len += len;
     }
     if ( (log->output_type & GNB_LOG_OUTPUT_STDOUT) && (log->config_table[log_id].console_level >= level) ) {
         log_console_output(log_type, log_string, log_string_len);

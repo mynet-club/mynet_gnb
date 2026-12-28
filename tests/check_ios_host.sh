@@ -3,9 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ios=${IOS_ROOT:-../mynet_ios}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/scripts"
+sandbox=$(mktemp -d)
+work="$sandbox/mynet_ios"
+trap 'rm -rf "$sandbox"' EXIT
+mkdir -p "$work/scripts" "$sandbox/mynet_agent/shared"
+cp -R "$ios/../mynet_agent/shared/mobilegnb" "$sandbox/mynet_agent/shared/"
 cp "$ios/scripts/build_gnb_ios.sh" "$work/scripts/"
 cp -R "$ios/native" "$work/"
 export MYNET_GNB_ROOT="$PWD"

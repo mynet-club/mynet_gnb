@@ -264,6 +264,8 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
 #endif
 
 #if defined(_WIN32)
+    /* 设计定论：Windows 平台统一采用 WinTun 驱动以支持单线程事件循环与多线程 pf_worker；
+     * 保留 if_drv 字段与 DEFAULT/WINTUN 选项用于兼容配置及预留未来扩展虚拟网卡模块。 */
     if ( GNB_IF_DRV_TYPE_WINTUN == conf->if_drv || GNB_IF_DRV_TYPE_DEFAULT == conf->if_drv ) {
         gnb_core->drv = &gnb_tun_drv_wintun;
     } else {
@@ -513,7 +515,7 @@ void gnb_core_index_service_start(gnb_core_t *gnb_core) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE,"%s start\n", gnb_core->primary_worker->name);
 }
 
-void gnb_core_start(gnb_core_t *gnb_core) {
+int gnb_core_start(gnb_core_t *gnb_core) {
     int ret;
     int i;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
@@ -523,13 +525,13 @@ void gnb_core_start(gnb_core_t *gnb_core) {
     update_node_crypto_key(gnb_core, gnb_core->now_time_sec);
     if ( gnb_core->conf->activate_tun ) {
         ret = gnb_core->drv->open_tun(gnb_core);
-        if ( 0!=ret ) {
+        if ( 0 != ret ) {
             if ( -1 == ret ) {
                 GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "if[%s] already open\n", gnb_core->ifname);
             } else {
                 GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "if[%s] error\n", gnb_core->ifname);
             }
-            return;
+            return -1;
         }
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "if[%s] opened\n", gnb_core->ifname);
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "node[%llu] ipv4[%s]\n",
@@ -559,6 +561,7 @@ void gnb_core_start(gnb_core_t *gnb_core) {
     }
     gnb_core->primary_worker->start(gnb_core->primary_worker);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE,"%s start\n", gnb_core->primary_worker->name);
+    return 0;
 }
 
 void gnb_core_stop(gnb_core_t *gnb_core) {
@@ -758,8 +761,16 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
         new_core_node->out_bytes = node->out_bytes;
         memcpy(&new_core_node->udp_sockaddr6, &node->udp_sockaddr6, sizeof(struct sockaddr_in6));
         memcpy(&new_core_node->udp_sockaddr4, &node->udp_sockaddr4, sizeof(struct sockaddr_in));
-        new_core_node->socket6_idx = (node->socket6_idx < gnb_core_new->conf->udp6_socket_num) ? node->socket6_idx : 0;
-        new_core_node->socket4_idx = (node->socket4_idx < gnb_core_new->conf->udp4_socket_num) ? node->socket4_idx : 0;
+        if ( node->socket6_idx < gnb_core_new->conf->udp6_socket_num ) {
+            new_core_node->socket6_idx = node->socket6_idx;
+        } else {
+            new_core_node->socket6_idx = 0;
+        }
+        if ( node->socket4_idx < gnb_core_new->conf->udp4_socket_num ) {
+            new_core_node->socket4_idx = node->socket4_idx;
+        } else {
+            new_core_node->socket4_idx = 0;
+        }
         //静态地址不需要用旧的数据覆盖
         //memcpy(&new_core_node->static_address_block, &node->static_address_block, sizeof(new_core_node->static_address_block));
         memcpy(&new_core_node->dynamic_address_block, &node->dynamic_address_block, sizeof(new_core_node->dynamic_address_block));
@@ -770,6 +781,10 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
         //如果新的配置了删除了 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 状态,旧的 GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC 就不要带过来
         /* Restore addresses, but re-probe managed peers after reattaching UTC. */
         if (!gnb_extensions_restore_path(gnb_core_new, node->uuid64)) continue;
+        new_core_node->addr4_update_ts_sec     = node->addr4_update_ts_sec;
+        new_core_node->addr6_update_ts_sec     = node->addr6_update_ts_sec;
+        new_core_node->addr4_ping_latency_usec = node->addr4_ping_latency_usec;
+        new_core_node->addr6_ping_latency_usec = node->addr6_ping_latency_usec;
         new_core_node->udp_addr_status =  ( new_core_node->udp_addr_status &
                                             (GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)) |
                                             (node->udp_addr_status & ~(GNB_NODE_STATUS_IPV4_STATIC|GNB_NODE_STATUS_IPV6_STATIC)

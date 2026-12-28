@@ -150,9 +150,10 @@ void gnb_build_crypto_key(gnb_core_t *gnb_core, gnb_node_t *node) {
 }
 
 /*
-gnb_update_time_seed gnb_verify_seed_time
-用于根据时钟更新加密的密钥
-*/
+ * 设计定论（时间种子公式向后兼容）：
+ * time_seed 的求和哈希公式有意保持与 1.6.0 一致以确保新旧版本节点互通，不改动其计算方式；
+ * 跨周期触发判定已由 gnb_verify_seed_time() 改用完整时间片编号解决初始值与跨天碰撞问题。
+ */
 void gnb_update_time_seed(gnb_core_t *gnb_core, uint64_t now_sec){
     time_t t;
     struct tm ltm;
