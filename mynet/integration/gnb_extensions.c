@@ -31,6 +31,8 @@ void gnb_extensions_nodes_ready(gnb_core_t *core) {
 }
 
 void gnb_extensions_tick(gnb_core_t *core) {
+    /* Receive-only gateways must refresh ingress even with an idle TUN. */
+    gnb_proxy_cfg_reload_if_changed(core);
     if (core->utc_service) gnb_utc_service_poll(core->utc_service);
 }
 

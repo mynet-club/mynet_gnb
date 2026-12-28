@@ -89,6 +89,12 @@ dump_all_node:
         available_address4_list = (gnb_address_list_t *)&node->available_address4_list3_block;
         printf("\n====================\n");
         printf("node %llu\n",node->uuid64);
+        if (GNB_NODE_PROXY_STALE(node->udp_addr_status))
+            printf("proxy_stale:1\n");
+        if (node->udp_addr_status & GNB_NODE_RECOVERING)
+            printf("proxy_recovering:1\n");
+        if (node->udp_addr_status & GNB_NODE_INGRESS_KNOWN)
+            printf("proxy_ingress:%s\n", (node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) ? "closed" : "open");
         printf("addr4_ping_latency_usec %"PRIu64"\n",node->addr4_ping_latency_usec);
         printf("tun_ipv6 %s\n", gnb_in6_addr_str(&node->tun_ipv6_addr, address_string1, addr_secure));
         printf("tun_ipv4 %s\n", gnb_in4_addr_str(&node->tun_addr4, address_string1, addr_secure));

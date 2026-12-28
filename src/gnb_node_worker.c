@@ -32,6 +32,7 @@
 
 #include "gnb.h"
 #include "gnb_utc.h"
+#include "gnb_proxy.h"
 #include "gnb_time.h"
 #include "gnb_keys.h"
 #include "gnb_node.h"
@@ -58,6 +59,7 @@ typedef struct _node_worker_ctx_t {
     uint64_t now_time_usec;
     uint64_t now_time_sec;
     uint64_t last_sync_ts_sec;
+    uint64_t last_exit_scan_sec;
     pthread_t thread_worker;
 } node_worker_ctx_t;
 
@@ -180,7 +182,7 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     if (action == GNB_UTC_NATIVE) {
         if (INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
             !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))) return;
-        if (node->udp_addr_status == GNB_NODE_STATUS_UNREACHABL &&
+        if ((node->udp_addr_status & ~GNB_NODE_PROXY_FLAGS) == GNB_NODE_STATUS_UNREACHABL &&
             !(node->type & (GNB_NODE_TYPE_IDX | GNB_NODE_TYPE_FWD | GNB_NODE_TYPE_RELAY |
                             GNB_NODE_TYPE_STATIC_ADDR)) &&
             !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64)) return;
@@ -202,6 +204,7 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     //更新 node 的ping 时间戳
     node->ping_ts_sec  = node_worker_ctx->now_time_sec;
     node->ping_ts_usec = node_worker_ctx->now_time_usec;
+    node->udp_addr_status &= ~GNB_NODE_PONG_SEEN;
     GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "ping src[%llu]->dst[%llu] %s %s ping_ts=%"PRIu64"\n",
             gnb_core->local_node->uuid64, node->uuid64,
             gnb_sockaddr_in6_port_str(&node->udp_sockaddr6,address_string1,gnb_core->conf->addr_secure),
@@ -326,6 +329,7 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     gnb_payload16_t *payload_attachment = (gnb_payload16_t *)node_pong_frame->data.attachment;
     gnb_payload16_set_data_len(payload_attachment, sizeof(node_attachment_tun_sockaddress_t));
     payload_attachment->type = GNB_NODE_ATTACHMENT_TYPE_TUN_SOCKADDRESS;
+    payload_attachment->sub_type = gnb_proxy_ingress_open() ? GNB_PROXY_INGRESS_OPEN : GNB_PROXY_INGRESS_CLOSED;
     node_attachment_tun_sockaddress_t *attachment_tun_sockaddress = (node_attachment_tun_sockaddress_t *)payload_attachment->data;
     memcpy(&attachment_tun_sockaddress->tun_addr4, &gnb_core->local_node->tun_addr4.s_addr, 4);
     attachment_tun_sockaddress->tun_sin_port4 = gnb_core->local_node->tun_sin_port4;
@@ -385,6 +389,8 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     }
     gnb_utc_action_t action = gnb_utc_action(gnb_core, src_uuid64);
     if (action == GNB_UTC_BLOCK) return;
+    uint64_t previous_rx = src_node->addr4_update_ts_sec > src_node->addr6_update_ts_sec ?
+                           src_node->addr4_update_ts_sec : src_node->addr6_update_ts_sec;
     /* A PONG2 echoes the sender's own clock, not our outstanding PING.
      * On managed paths only our current challenge can establish reachability. */
     if (gnb_utc_managed_peer(gnb_core->utc_policy, src_uuid64) &&
@@ -474,6 +480,23 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     gnb_payload16_t *payload_attachment = (gnb_payload16_t *)node_pong_frame->data.attachment;
     node_attachment_tun_sockaddress_t *attachment_tun_sockaddress;
     if ( GNB_NODE_ATTACHMENT_TYPE_TUN_SOCKADDRESS == payload_attachment->type ) {
+        if (node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG &&
+            src_node->ping_ts_usec && dst_ts_usec == src_node->ping_ts_usec &&
+            !(src_node->udp_addr_status & GNB_NODE_PONG_SEEN)) {
+            unsigned int flags = 0;
+            if (payload_attachment->sub_type == GNB_PROXY_INGRESS_OPEN)
+                flags = GNB_NODE_INGRESS_KNOWN;
+            else if (payload_attachment->sub_type == GNB_PROXY_INGRESS_CLOSED)
+                flags = GNB_NODE_INGRESS_MASK;
+            /* Count one response per challenge, even on dual stack. A recovered
+             * peer yields to stable alternatives for one heartbeat. */
+            if (!(flags & GNB_NODE_INGRESS_CLOSED) &&
+                (GNB_NODE_PROXY_STALE(src_node->udp_addr_status) ||
+                 (src_node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) ||
+                 (previous_rx && previous_rx + GNB_PROXY_PONG_TTL_SEC < node_worker_ctx->now_time_sec)))
+                flags |= GNB_NODE_RECOVERING;
+            src_node->udp_addr_status = (src_node->udp_addr_status & ~GNB_NODE_PROXY_FLAGS) | flags | GNB_NODE_PONG_SEEN;
+        }
         attachment_tun_sockaddress = (node_attachment_tun_sockaddress_t *)payload_attachment->data;
         if ( src_node->tun_sin_port4 != attachment_tun_sockaddress->tun_sin_port4 ) {
             src_node->tun_sin_port4 = attachment_tun_sockaddress->tun_sin_port4;
@@ -511,6 +534,30 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         addr_type_bits = GNB_ADDR_TYPE_IPV6;
     }
     gnb_send_to_node(gnb_core, src_node, node_worker_ctx->node_frame_payload, addr_type_bits);
+}
+
+/* Only configured exits get fast challenges. Incoming PING and PONG2 do
+ * not acknowledge them. Three consecutive misses expire the proxy path
+ * without changing the peer's general online or management status. */
+static void probe_exits(node_worker_ctx_t *ctx) {
+    gnb_core_t *core = ctx->gnb_core;
+    gnb_uuid_t ids[GNB_PROXY_PROBE_CAP];
+    int count = gnb_proxy_probe_ids(ids);
+    for (int i = 0; i < count; ++i) {
+        gnb_node_t *node = GNB_HASH32_UINT64_GET_PTR(core->uuid_node_map, ids[i]);
+        if (!node || node == core->local_node || (node->type & GNB_NODE_TYPE_SLIENCE) ||
+            ((core->local_node->type & GNB_NODE_TYPE_SLIENCE) && !(node->type & GNB_NODE_TYPE_FWD)))
+            continue;
+        if (ctx->now_time_sec - node->ping_ts_sec < GNB_PROXY_PROBE_INTERVAL) continue;
+        gnb_path_lock(core->utc_policy);
+        unsigned int status = node->udp_addr_status;
+        if ((status & GNB_NODE_PROBING) && !(status & GNB_NODE_PONG_SEEN) &&
+            !GNB_NODE_PROXY_STALE(status))
+            node->udp_addr_status += GNB_NODE_MISS_STEP;
+        node->udp_addr_status |= GNB_NODE_PROBING;
+        send_ping_frame(core, node);
+        gnb_path_unlock(core->utc_policy);
+    }
 }
 
 static void sync_node(gnb_worker_t *gnb_node_worker) {
@@ -644,6 +691,10 @@ static void* thread_worker_func( void *data ) {
             requested = gnb_core->utc_policy->sync_requested;
             gnb_core->utc_policy->sync_requested = 0;
             gnb_path_unlock(gnb_core->utc_policy);
+        }
+        if (node_worker_ctx->now_time_sec != node_worker_ctx->last_exit_scan_sec) {
+            node_worker_ctx->last_exit_scan_sec = node_worker_ctx->now_time_sec;
+            probe_exits(node_worker_ctx);
         }
         if (requested || node_worker_ctx->now_time_sec - node_worker_ctx->last_sync_ts_sec > GNB_NODE_SYNC_INTERVAL_TIME_SEC) {
             sync_node(gnb_node_worker);

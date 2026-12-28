@@ -6,7 +6,8 @@
 #include "gnb_proxy.h"
 #include "gnb_utc.h"
 
-static int loaded;
+static int loaded, checked;
+void gnb_proxy_cfg_reload_if_changed(gnb_core_t *core) { assert(core->conf); ++checked; }
 int gnb_proxy_cfg_load(gnb_core_t *core, const char *dir) {
     assert(dir == core->conf->conf_dir);
     ++loaded;
@@ -25,6 +26,7 @@ int main(void) {
     assert(loaded == 1);
     gnb_extensions_nodes_ready(&core);
     gnb_extensions_tick(&core);
+    assert(checked == 1);
     assert(!gnb_extensions_allow_relay(&core, 7));
     core.select_fwd_node = &relay;
     assert(gnb_extensions_allow_relay(&core, 7));

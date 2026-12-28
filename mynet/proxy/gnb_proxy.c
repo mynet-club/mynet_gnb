@@ -84,6 +84,8 @@ typedef struct {
     time_t   last;
     uint64_t cfg_gen;
     gnb_uuid_t exit_uuid;
+    uint32_t syn_sequence;
+    int syn_pending;
 } gnb_proxy_flow_t;
 
 typedef struct {
@@ -135,6 +137,27 @@ int gnb_proxy_enabled(void) {
     v = (NULL != g_proxy_active && g_proxy_active->enabled);
     proxy_unlock(&g_proxy_lock);
     return v;
+}
+
+/* Copy under the config lock. Never take the path lock while holding it. */
+int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]) {
+    int n = 0;
+    proxy_locks_init();
+    proxy_rdlock(&g_proxy_lock);
+    const gnb_proxy_cfg_t *cfg = g_proxy_active;
+    if (cfg && cfg->enabled && (cfg->role & GNB_PROXY_ROLE_CLIENT)) {
+        for (int i = 0; i < cfg->group_count; ++i) {
+            const gnb_proxy_group_t *g = &cfg->groups[i];
+            for (int j = 0; j < g->n_exits; ++j) {
+                gnb_uuid_t id = g->exits[j].uuid64;
+                int k = 0;
+                while (k < n && ids[k] != id) ++k;
+                if (k == n) ids[n++] = id;
+            }
+        }
+    }
+    proxy_unlock(&g_proxy_lock);
+    return n;
 }
 
 int gnb_proxy_is_client(void) {
@@ -497,13 +520,17 @@ static int proxy_node_available(gnb_core_t *gnb_core, gnb_uuid_t uuid64, gnb_nod
     if (NULL == node) {
         return 0;
     }
+    if (node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) return 0;
     if (0 == node->tun_addr4.s_addr) {
         /* 有 node 无 tun 地址/路由 → 不可用 */
         return 0;
     }
     uint64_t now = gnb_timestamp_sec();
-    if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) ||
-        (node->addr4_update_ts_sec && now - node->addr4_update_ts_sec > GNB_PROXY_PONG_TTL_SEC)) {
+    int v4 = (node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) &&
+             (!node->addr4_update_ts_sec || node->addr4_update_ts_sec + GNB_PROXY_PONG_TTL_SEC >= now);
+    int v6 = (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) &&
+             (!node->addr6_update_ts_sec || node->addr6_update_ts_sec + GNB_PROXY_PONG_TTL_SEC >= now);
+    if ((!v4 && !v6) || GNB_NODE_PROXY_STALE(node->udp_addr_status)) {
         if (!gnb_extensions_allow_relay(gnb_core, uuid64)) return 0;
     }
     if (out_node) {
@@ -568,7 +595,8 @@ static const gnb_proxy_group_t *pick_group(const gnb_proxy_cfg_t *cfg, uint32_t 
 }
 
 /* ── 准出选路 ─────────────────────────────────────────── */
-gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder) {
+static gnb_node_t *pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder,
+                             const gnb_uuid_t *retry_from) {
     gnb_proxy_exit_t cands[GNB_PROXY_MAX_EXITS];
     int n_cands = 0;
     char group_name[32];
@@ -602,6 +630,22 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
     }
     proxy_unlock(&g_proxy_lock);
 
+    /* A tunnel heartbeat cannot prove that the remote gateway forwards
+     * TCP. A retry can only try another member of the SAME priority tier. */
+    if (retry_from) {
+        int previous = 0;
+        while (previous < n_cands && cands[previous].uuid64 != *retry_from)
+            previous++;
+        if (previous == n_cands) return NULL;
+        int order = cands[previous].order;
+        int count = 0;
+        for (int i = 0; i < n_cands; ++i)
+            if (cands[i].order == order && cands[i].uuid64 != *retry_from)
+                cands[count++] = cands[i];
+        n_cands = count;
+        if (!n_cands) return NULL;
+    }
+
     /* 锁外：按 order 升序降层；层内 weight 加权；只收可用节点 */
     {
         int orders[GNB_PROXY_MAX_EXITS];
@@ -629,8 +673,10 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
                 }
             }
         }
-        for (i = 0; i < n_orders; i++) {
-            uint16_t want = (uint16_t)orders[i];
+        /* Only use recovering exits if every stable tier is down. */
+        int recovering = 0;
+        for (i = 0; i < n_orders || (recovering && i < 2 * n_orders); i++) {
+            uint16_t want = (uint16_t)orders[i % n_orders];
             int cand_idx[GNB_PROXY_MAX_EXITS];
             gnb_node_t *cand_node[GNB_PROXY_MAX_EXITS];
             int nc = 0;
@@ -641,6 +687,10 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
                     continue;
                 }
                 if (!proxy_node_available(gnb_core, cands[j].uuid64, &node)) {
+                    continue;
+                }
+                if (i < n_orders && (node->udp_addr_status & GNB_NODE_RECOVERING)) {
+                    recovering = 1;
                     continue;
                 }
                 cand_idx[nc] = j;
@@ -664,6 +714,7 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
         }
     }
 
+    if (retry_from) return NULL;
     {
         /* 失败日志限速：每秒最多 1 条，避免 DROP 风暴刷屏 */
         static time_t last_fail_log;
@@ -682,6 +733,10 @@ gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder)
     return NULL;
 }
 
+gnb_node_t *gnb_proxy_pick_exit(gnb_core_t *gnb_core, uint32_t dst_ip_hostorder) {
+    return pick_exit(gnb_core, dst_ip_hostorder, NULL);
+}
+
 /* ── 连接表 / 分片 ─────────────────────────────────────── */
 static int proxy_active_client_gen(uint64_t *gen_out) {
     int ok = 0;
@@ -698,10 +753,10 @@ static int proxy_active_client_gen(uint64_t *gen_out) {
     return ok;
 }
 
-gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
+static gnb_node_t *pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
                                 uint32_t dst_ip, uint8_t proto,
                                 uint16_t src_port, uint16_t dst_port,
-                                uint16_t ip_id, int is_fragment) {
+                                uint16_t ip_id, int is_fragment, const uint32_t *syn) {
     time_t now = time(NULL);
     gnb_node_t *node = NULL;
     uint64_t active_gen = 0;
@@ -791,11 +846,24 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
             }
             if (f->src == src_ip && f->dst == dst_ip && f->proto == proto &&
                 f->sport == src_port && f->dport == dst_port) {
+                if (!syn || *syn != f->syn_sequence)
+                    f->syn_pending = 0;
                 if (f->cfg_gen == active_gen && proxy_node_available(gnb_core, f->exit_uuid, &node)) {
+                    /* Only one failover per handshake. After ACK/data (or a
+                     * changed sequence) retain the existing flow affinity. */
+                    if (f->syn_pending && now > f->last) {
+                        gnb_node_t *alternate = pick_exit(gnb_core, ntohl(dst_ip), &f->exit_uuid);
+                        f->syn_pending = 0;
+                        if (alternate) {
+                            f->exit_uuid = alternate->uuid64;
+                            node = alternate;
+                        }
+                    }
                     f->last = now;
                     proxy_unlock(&g_proxy_flow_lock);
                     return node;
                 }
+                f->syn_pending = 0;
                 node = gnb_proxy_pick_exit(gnb_core, ntohl(dst_ip));
                 if (node) {
                     f->exit_uuid = node->uuid64;
@@ -821,6 +889,8 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
             g_proxy_flows[idx].ip_id = ip_id;
             g_proxy_flows[idx].proto = proto;
             g_proxy_flows[idx].used = 1;
+            g_proxy_flows[idx].syn_pending = syn != NULL;
+            g_proxy_flows[idx].syn_sequence = syn ? *syn : 0;
             g_proxy_flows[idx].last = now;
             g_proxy_flows[idx].cfg_gen = active_gen;
             g_proxy_flows[idx].exit_uuid = node->uuid64;
@@ -828,4 +898,19 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
         proxy_unlock(&g_proxy_flow_lock);
         return node;
     }
+}
+
+gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
+                                uint32_t dst_ip, uint8_t proto,
+                                uint16_t src_port, uint16_t dst_port,
+                                uint16_t ip_id, int is_fragment) {
+    return pick_flow(gnb_core, src_ip, dst_ip, proto, src_port, dst_port,
+                     ip_id, is_fragment, NULL);
+}
+
+gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *gnb_core, uint32_t src_ip,
+                               uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                               uint32_t sequence) {
+    return pick_flow(gnb_core, src_ip, dst_ip, IPPROTO_TCP, src_port, dst_port,
+                     0, 0, &sequence);
 }
