@@ -34,7 +34,7 @@ static inline int gnb_frame_valid(const void *bytes, size_t size) {
         case PAYLOAD_SUB_TYPE_REQUEST_ADDR: need += sizeof(request_addr_frame_t); break;
         case PAYLOAD_SUB_TYPE_ECHO_ADDR: need += sizeof(echo_addr_frame_t); break;
         case PAYLOAD_SUB_TYPE_PUSH_ADDR: need += sizeof(push_addr_frame_t); break;
-        case PAYLOAD_SUB_TYPE_DETECT_ADDR: need += sizeof(detect_addr_frame_t); break;
+        case PAYLOAD_SUB_TYPE_DETECT_ADDR: return gnb_detect_size_valid(size - need);
         default: return 0;
         }
     } else if (b[2] == GNB_PAYLOAD_TYPE_IPFRAME) {

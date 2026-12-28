@@ -198,7 +198,7 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
             !((node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) && node->addr4_ping_latency_usec > 0) &&
             !((node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && node->addr6_ping_latency_usec > 0) &&
             !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64) &&
-            !gnb_ext_probe_pair(gnb_core, gnb_core->local_node->uuid64, node->uuid64)) return;
+            !gnb_ext_probe_discovery(gnb_core, node->uuid64)) return;
         if (INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
             !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))) return;
         if (node->udp_addr_status == GNB_NODE_STATUS_UNREACHABL &&
@@ -601,6 +601,13 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
         uint64_t interval = GNB_NODE_PING_INTERVAL_SEC;
         if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) &&
             gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64))
+            interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
+        /* A peer may have answered normally before its own grant arrived.
+         * DETECT/PONG2 alone does not measure our outbound RTT. */
+        if (action == GNB_UTC_NATIVE && !gnb_core->conf->lite_mode &&
+            !(node->node_relay_mode & GNB_NODE_RELAY_FORCE) &&
+            !node->addr4_ping_latency_usec && !node->addr6_ping_latency_usec &&
+            gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, node->uuid64))
             interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
         if (node_worker_ctx->now_time_sec - node->ping_ts_sec >= interval)
             send_ping_frame(gnb_core, node);

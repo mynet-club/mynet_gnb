@@ -4,7 +4,29 @@ Build with `WITH_PROBE=1` (default) or omit the implementation with
 `WITH_PROBE=0`. Check for `probe-v1` on the `Features:` line. Without a
 marker or an explicit policy path, discovery follows upstream behavior.
 
-## Local control
+## Ready pool (V1)
+
+New clients use the exact local marker `probe-v1+native` followed by LF.
+Normal index requests, exact endpoint detection and native PING remain
+available independently of acceleration. Index authorization, UTC routing,
+forced relays, disabled ports and the shared send budget still apply.
+An explicit policy override or legacy marker retains restricted discovery.
+A managed index still needs its own authorized roster. Pool membership
+never authorizes an arbitrary node or replaces an index ACL.
+
+The client publishes readiness with a fresh signed heartbeat even without
+local demand. The gateway intersects current ready members with the API
+peer graph in the same tenant and network. Tickets only schedule bounded
+work. A peer need not issue a simultaneous request. After the active burst,
+allow up to two replies to fresh signed DETECTs from the exact candidate
+under the same live ticket and original budget. No new burst or lease extension.
+This preserves the staggered arrival property tested in UTC 1965c0d.
+
+Run each case in its own Linux network namespace with loopback up:
+`tests/probe_pool.py baseline|plain|secure|pool|revoked` and
+`tests/probe_stagger.py stagger|single|expired` with python3.
+
+## Restricted discovery and lease format
 
 * A managed index reads the absolute path in `MYNET_PROBE_POLICY`. Each
   instance must share its policy only with its own trusted gateway process.

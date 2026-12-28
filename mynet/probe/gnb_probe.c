@@ -15,7 +15,9 @@ struct job {
     gnb_node_t *node;
     gnb_address_t candidate;
     uint64_t ticket, due, end, forget;
-    unsigned remaining, packets, confirm;
+    unsigned remaining, packets, confirm, late, reserve;
+    uint64_t first_target, latest_target;
+    uint64_t last_reply, confirm_until;
 };
 struct demand { uint64_t peer, last; };
 static void publish_need(gnb_core_t *, uint64_t);
@@ -32,6 +34,8 @@ struct path_check {
 struct gnb_probe {
     struct path_check checks[MAX_JOBS];
     unsigned cursor;
+    int additive;
+    struct { uint64_t peer, ticket, until, retry; } requested[MAX_JOBS];
     struct mapping current, previous;
     uint64_t denied_pair, last_sample;
     char path[PATH_MAX], need_path[PATH_MAX];
@@ -54,6 +58,7 @@ static uint64_t now_us(void) {
 void gnb_ext_probe_init(gnb_core_t *c, const char *dir) {
     const char *path = getenv("MYNET_PROBE_POLICY");
     char local[PATH_MAX];
+    int additive = 0;
     if (!path || !*path) {
         if (!dir || !*dir) return;
         path = "";
@@ -62,6 +67,10 @@ void gnb_ext_probe_init(gnb_core_t *c, const char *dir) {
             FILE *marker = fopen(local, "r");
             if (!marker && errno == ENOENT) return;
             if (marker) {
+                char mode[32];
+                size_t len_read = fread(mode, 1, sizeof(mode), marker);
+                additive = !ferror(marker) && len_read == sizeof("probe-v1+native\n") - 1 &&
+                           !memcmp(mode, "probe-v1+native\n", len_read);
                 fclose(marker);
                 snprintf(local, sizeof(local), "%s/probe.policy", dir);
                 path = local;
@@ -71,6 +80,7 @@ void gnb_ext_probe_init(gnb_core_t *c, const char *dir) {
     struct gnb_probe *p = gnb_heap_alloc(c->heap, sizeof(*p));
     memset(p, 0, sizeof(*p));
     c->probe = p;
+    p->additive = additive;
     if (!*path || strlen(path) >= sizeof(p->path)) {
         fprintf(stderr, "Probe: inaccessible marker or invalid policy path; discovery paused\n");
         return;
@@ -177,10 +187,55 @@ int gnb_ext_probe_pair(gnb_core_t *c, uint64_t a, uint64_t b) {
     return ok;
 }
 
+/* Endpoint selection only. Index workers must still enforce their own ACL. */
+int gnb_ext_probe_discovery(gnb_core_t *c, uint64_t peer) {
+    return !c->probe || c->probe->additive ||
+           gnb_ext_probe_pair(c, c->local_node->uuid64, peer);
+}
+
+/* A normal REQUEST must never delay the first signed request for a new ticket. */
+int gnb_ext_probe_first_request(gnb_core_t *c, uint64_t peer) {
+    struct gnb_probe *p = c->probe;
+    if (!p) return 0;
+    pthread_mutex_lock(&lock);
+    uint64_t now = now_us();
+    struct pair *pair = lookup(p, c->local_node->uuid64, peer, now);
+    unsigned free_slot = MAX_JOBS;
+    int retry = 0;
+    if (pair && pair->ticket) {
+        for (unsigned i = 0; i < MAX_JOBS; i++) {
+            if (p->requested[i].peer == peer) {
+                free_slot = MAX_JOBS;
+                if (p->requested[i].ticket != pair->ticket) {
+                    free_slot = i;
+                } else if (p->requested[i].retry && now >= p->requested[i].retry) {
+                    /* UDP REQUEST may precede POST. One repair before the
+                     * normal 39s interval, only while still authorized and
+                     * without a verified PUSH. Never restart a job. */
+                    p->requested[i].retry = 0;
+                    retry = 1;
+                    for (unsigned j = 0; j < MAX_JOBS; j++)
+                        if (p->jobs[j].ticket == pair->ticket) retry = 0;
+                }
+                break;
+            }
+            if (now >= p->requested[i].until) free_slot = i;
+        }
+        if (free_slot < MAX_JOBS) {
+            p->requested[free_slot].peer = peer;
+            p->requested[free_slot].ticket = pair->ticket;
+            p->requested[free_slot].until = now + 90000000;
+            p->requested[free_slot].retry = now + 2000000;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return retry || free_slot < MAX_JOBS;
+}
+
 int gnb_ext_probe_allow_full_detect(gnb_core_t *c) { return !c->probe; }
 
 /* One bucket per core. Charge each socket send. 20/s, burst two. */
-int gnb_ext_probe_consume_budget(gnb_core_t *c, uint64_t peer) {
+static int charge(gnb_core_t *c, uint64_t peer, const gnb_address_t *reply, uint64_t stamp, uint64_t wall) {
     struct gnb_probe *p = c->probe;
     if (!p) return 1;
     pthread_mutex_lock(&lock);
@@ -189,13 +244,24 @@ int gnb_ext_probe_consume_budget(gnb_core_t *c, uint64_t peer) {
     p->refill = now;
     if (p->credit > 100000) p->credit = 100000;
     struct pair *pair = c->local_node ? lookup(p, c->local_node->uuid64, peer, now) : NULL;
-    int ok = p->credit >= 50000 && pair;
-    if (ok && pair->ticket) {
+    int ok = p->credit >= 50000 && (pair || p->additive);
+    if (ok && pair && pair->ticket) {
         ok = 0;
         for (unsigned i = 0; i < MAX_JOBS; i++) {
             struct job *j = &p->jobs[i];
             if (j->ticket == pair->ticket && j->node && j->node->uuid64 == peer &&
-                now < j->end && j->packets < 30) {
+                j->packets < 30) {
+                if (now >= j->end) {
+                    /* Late authenticated requests can earn a bounded echo,
+                     * never another active burst. Bind to the signed candidate. */
+                    const gnb_address_t *a = &j->candidate;
+                    if (!reply || j->late >= 2 || now >= j->forget ||
+                        stamp <= j->last_reply || (stamp > wall ? stamp-wall : wall-stamp) > 1500000 ||
+                        a->type != reply->type || a->port != reply->port ||
+                        memcmp(&a->address, &reply->address, a->type == AF_INET ? 4 : 16)) continue;
+                    if (!j->late++) j->confirm_until = now + 2500000;
+                }
+                if (reply && stamp > j->last_reply) j->last_reply = stamp;
                 ++j->packets;
                 ok = 1;
                 break;
@@ -205,6 +271,15 @@ int gnb_ext_probe_consume_budget(gnb_core_t *c, uint64_t peer) {
     if (ok) p->credit -= 50000;
     pthread_mutex_unlock(&lock);
     return ok;
+}
+
+int gnb_ext_probe_consume_budget(gnb_core_t *c, uint64_t peer) {
+    return charge(c, peer, NULL, 0, 0);
+}
+
+int gnb_ext_probe_reply(gnb_core_t *c, uint64_t peer, const gnb_address_t *addr,
+                        uint64_t stamp, uint64_t wall) {
+    return charge(c, peer, addr, stamp, wall);
 }
 
 uint64_t gnb_ext_probe_ticket(gnb_core_t *c, uint64_t a, uint64_t b) {
@@ -417,7 +492,27 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
     if (pair && pair->ticket == id) {
         for (unsigned i = 0; i < MAX_JOBS; i++) {
             struct job *j = &p->jobs[i];
-            if (j->ticket == id) { slot = NULL; break; }
+            if (j->ticket == id) {
+                /* A one-way initiator may get its grant a heartbeat before
+                 * the listener. Spend the reserved sends only on a later
+                 * signed PUSH, never renew the ticket or its packet budget. */
+                if (j->node == node && j->reserve && now < j->forget &&
+                    target > j->latest_target) {
+                    /* Remember PUSHes seen during the first burst too. */
+                    j->latest_target = target;
+                    if (j->remaining || target <= j->first_target + 1000000) {
+                        slot = NULL;
+                        break;
+                    }
+                    j->candidate = *addr;
+                    j->due = now + (target > wall ? target - wall : 0);
+                    j->end = j->due + 2500000;
+                    j->remaining = j->reserve;
+                    j->reserve = 0;
+                }
+                slot = NULL;
+                break;
+            }
             if (!slot && now >= j->forget) slot = j;
         }
     }
@@ -433,7 +528,13 @@ void gnb_ext_probe_enqueue(gnb_core_t *c, gnb_node_t *node, uint64_t id, uint64_
          * the initiator in bit 1 (0 = smaller node, 1 = larger node).
          * The listener still has a job to budget authenticated replies. */
         int larger = c->local_node->uuid64 > node->uuid64;
-        slot->remaining = ((id & 1) || larger == !!(id & 2)) ? 6 : 0;
+        slot->first_target = slot->latest_target = target;
+        if (id & 1) {
+            slot->remaining = 6;
+        } else if (larger == !!(id & 2)) {
+            slot->remaining = 4;
+            slot->reserve = 2;
+        }
     }
     pthread_mutex_unlock(&lock);
 }
@@ -480,7 +581,8 @@ gnb_node_t *gnb_ext_probe_confirm(gnb_core_t *c) {
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < MAX_JOBS; ++i) {
         struct job *j = &p->jobs[i];
-        if (!j->confirm) continue;
+        if (!j->confirm && !(j->confirm_until > now_us() && direct(j->node))) continue;
+        j->confirm_until = 0;
         j->confirm = 0;
         struct pair *pair = lookup(p, c->local_node->uuid64, j->node->uuid64, now_us());
         if (pair && pair->ticket == j->ticket && direct(j->node)) {
