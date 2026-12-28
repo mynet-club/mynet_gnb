@@ -90,8 +90,9 @@ verify() {
                 die "expected v$version-beta without exception" ;;
         *) die "unsupported source channel $ch" ;;
     esac
-    [ "$scope" = internal ] && [ "$(require "$ch" patch_package)" = integrated ] &&
-    [ "$(require "$ch" features_mark)" = present ] || die "managed candidates must be internal and integrated"
+    [ "$scope" = darwin-beta ] && [ "$source" = 0023ba69437e70196d595dbf510e39ffdfa2a117 ] &&
+    [ "$original" = db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd ] && [ "$(require "$ch" patch_package)" = integrated ] &&
+    [ "$(require "$ch" features_mark)" = present ] || die "managed candidates must match the approved Darwin Beta source"
     digest=$(git -C "$ROOT" show -s --format=%B "$original" | sed -n 's/^ZIP-SHA256: //p')
     [ "${#digest}" -eq 64 ] && [ "$identity" = "zip-sha256:$digest" ] ||
         die "Dev snapshot does not match the imported ZIP"

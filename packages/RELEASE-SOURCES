@@ -1,4 +1,4 @@
-# Internal 1.7.0-beta only. main records the historical production rollback.
+# macOS Beta distribution approved 2026-12-28 for arm64 and amd64 only. main records the historical production rollback.
 channel|author_identity|local_source_commit|release_source_commit|patch_package|src_version|features_mark|publish|baseline_exception
 main|opengnb/opengnb@1.6.9-4948ca6|4948ca6060e078df31c3a5316e453072d0514196|f5cbfff33a618a14ab3da7ab270768a4a808858f|packages/1.6.8-dev/p1-route-proxy|1.6.9.2|present|production|none
-beta|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|0023ba69437e70196d595dbf510e39ffdfa2a117|integrated|1.7.0|present|internal|none
+beta|zip-sha256:55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808|db5c54bf40558fa3d16c9c930e3fb1d1a69e2fdd|0023ba69437e70196d595dbf510e39ffdfa2a117|integrated|1.7.0|present|darwin-beta|none
