@@ -93,7 +93,7 @@ static int gnb_openwrt_suite_ready(const char *map) {
 
 /* Both the TUN up/down hooks and the periodic loop inherit this environment.
  * Refuse legacy literal paths instead of rewriting user-owned scripts. */
-static int suite_hooks_ready(const char *conf) {
+static int suite_hooks_ready(const char *conf, int setup) {
     char dir[PATH_MAX], path[2*PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir)-1);
     if (n <= 0 || n >= sizeof(dir)-1) return 0;
@@ -112,7 +112,8 @@ static int suite_hooks_ready(const char *conf) {
         while (getline(&line, &size, fp) >= 0) {
             const char *p = line + strspn(line, " \t");
             if (*p == '#') continue;
-            if (strstr(p, "/usr/bin/gnb") && strcmp(dir, "/usr/bin")) {
+            if (strcmp(dir, "/usr/bin") && (strstr(p, "/usr/bin/gnb") ||
+                !strncmp(p, "PATH=", 5) || !strncmp(p, "export PATH=", 12))) {
                 fprintf(stderr, "GNB legacy tool path in %s\n", path);
                 ok = 0;
                 break;
@@ -123,6 +124,7 @@ static int suite_hooks_ready(const char *conf) {
         fclose(fp);
         if (!ok) return 0;
     }
+    if (!setup) return 1;
     const char *old = getenv("PATH");
     int len = snprintf(path, sizeof(path), "%s:%s", dir, old ? old : "/usr/sbin:/usr/bin:/sbin:/bin");
     return len > 0 && (size_t)len < sizeof(path) &&

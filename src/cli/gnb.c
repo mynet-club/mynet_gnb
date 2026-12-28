@@ -571,6 +571,12 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
             #endif
 
             #if defined(__linux__)
+            #ifdef GNB_SUITE_ID
+            if (!suite_hooks_ready(gnb_core->conf->conf_dir, 0)) {
+                gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+                break;
+            }
+            #endif
             exec_loop_script(gnb_core,"if_loop_linux.sh");
             #endif
 
@@ -607,7 +613,7 @@ int main (int argc,char *argv[]) {
             local_node_file_config(conf);
         }
 #ifdef GNB_OPENWRT_BUILD
-        if (!suite_hooks_ready(conf->conf_dir) || !gnb_openwrt_suite_ready(conf->map_file)) {
+        if (!suite_hooks_ready(conf->conf_dir, 1) || !gnb_openwrt_suite_ready(conf->map_file)) {
             fprintf(stderr, "Cannot verify GNB suite ownership before opening control block\n");
             free(conf);
             return 1;
@@ -699,6 +705,14 @@ primary_process_loop:
 
     conf = gnb_argv(argc, argv);
     local_node_file_config(conf);
+#ifdef GNB_SUITE_ID
+    if (!suite_check_files(0) || !suite_hooks_ready(conf->conf_dir, 0) ||
+        !gnb_openwrt_suite_ready(conf->map_file)) {
+        fprintf(stderr, "GNB suite conflict during hot restart\n");
+        free(conf);
+        return 1;
+    }
+#endif
     conf->restore = GNB_CORE_RESTORE;
     gnb_core_new = gnb_core_create(conf);
 	free(conf);
