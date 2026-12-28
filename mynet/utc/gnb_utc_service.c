@@ -255,31 +255,37 @@ enum { CONFIG_LOCAL_ID_MISMATCH = -101, CONFIG_IDENTITY_MISMATCH = -102 };
  * The projection must be bound to this running service (boot/PID) and this
  * instance/local node; any mismatch or apply failure leaves the live table
  * untouched because all work happens on the caller's candidate table. */
-static int config_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
-                     char scope[64], char instance[64]) {
+struct config_workspace {
     gnb_utc_hub_projection_t projection;
     gnb_utc_hub_exec_t exec;
     gnb_utc_policy_t current[GNB_UTC_MAX_PEERS], updates[GNB_UTC_MAX_PEERS];
     uint8_t blocked[GNB_UTC_MAX_PEERS];
+};
+
+static int apply_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
+                    char scope[64], char instance[64], struct config_workspace *work) {
+    gnb_utc_hub_projection_t *projection = &work->projection;
+    gnb_utc_policy_t *current = work->current, *updates = work->updates;
+    uint8_t *blocked = work->blocked;
     char error[64];
     size_t i, j, count, current_count = 0;
     uint64_t now = time(NULL), tick = ticks();
-    if (gnb_utc_hub_parse(text, strlen(text), &projection, error, sizeof(error))) return -1;
-    if (s->require_local_export && (projection.count != 1 ||
-        projection.peers[0].mode != GNB_UTC_HUB_MODE_AD)) return GNB_UTC_UNSUPPORTED;
-    if (projection.local_id != s->local_id) return CONFIG_LOCAL_ID_MISMATCH;
-    if (strcmp(projection.boot_id, s->boot_id) || projection.process_id != s->process_id)
+    if (gnb_utc_hub_parse(text, strlen(text), projection, error, sizeof(error))) return -1;
+    if (s->require_local_export && (projection->count != 1 ||
+        projection->peers[0].mode != GNB_UTC_HUB_MODE_AD)) return GNB_UTC_UNSUPPORTED;
+    if (projection->local_id != s->local_id) return CONFIG_LOCAL_ID_MISMATCH;
+    if (strcmp(projection->boot_id, s->boot_id) || projection->process_id != s->process_id)
         return CONFIG_IDENTITY_MISMATCH;
-    strcpy(scope, projection.scope); strcpy(instance, projection.instance);
+    strcpy(scope, projection->scope); strcpy(instance, projection->instance);
     if (s->managed && (strcmp(s->scope, scope) || strcmp(s->instance, instance))) return GNB_UTC_SCOPE;
-    for (i = 0; i < projection.count; ++i) {
-        if (hub_peer_policy(&projection.peers[i], now, tick, updates + i)) return -1;
+    for (i = 0; i < projection->count; ++i) {
+        if (hub_peer_policy(&projection->peers[i], now, tick, updates + i)) return -1;
         if (updates[i].mode == GNB_UTC_EXPORT &&
             (s->ur_server || !(s->address_families & (updates[i].endpoint.family == 4 ? 1u : 2u))))
             return GNB_UTC_UNSUPPORTED;
         blocked[i] = 0;
     }
-    count = projection.count;
+    count = projection->count;
     if (gnb_utc_snapshot(next, current, GNB_UTC_MAX_PEERS, &current_count)) return GNB_UTC_CAPACITY;
     for (j = 0; j < current_count; ++j) {
         for (i = 0; i < count; ++i) if (updates[i].peer_id == current[j].peer_id) break;
@@ -287,8 +293,20 @@ static int config_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
         if (count == GNB_UTC_HUB_EXEC_MAX) return GNB_UTC_CAPACITY;
         updates[count] = current[j]; blocked[count] = 1; ++count;
     }
-    gnb_utc_hub_exec_init(&exec);
-    return gnb_utc_hub_exec_apply(next, &exec, projection.config_gen, updates, blocked, count);
+    gnb_utc_hub_exec_init(&work->exec);
+    return gnb_utc_hub_exec_apply(next, &work->exec, projection->config_gen, updates, blocked, count);
+}
+
+static int config_v2(gnb_utc_service_t *s, char *text, gnb_utc_table_t *next,
+                     char scope[64], char instance[64]) {
+    /* A reload nests the parser and executor under an existing candidate
+     * table. Do not reserve all peer arrays on the worker stack. */
+    struct config_workspace *work = malloc(sizeof(*work));
+    int result;
+    if (!work) return GNB_UTC_CAPACITY;
+    result = apply_v2(s, text, next, scope, instance, work);
+    free(work);
+    return result;
 }
 /* Decode config into a fresh table; all syntax and policy checks precede commit.
  * utc-v1 keeps its original grammar and ordering rules byte for byte. */

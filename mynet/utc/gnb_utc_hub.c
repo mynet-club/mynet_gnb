@@ -201,7 +201,6 @@ int gnb_utc_hub_parse(const char *text, size_t length, gnb_utc_hub_projection_t 
                       char *error, size_t error_size) {
     gnb_utc_hub_projection_t parsed;
     char *copy, *line, *save, *fields[16];
-    char canonical[GNB_UTC_HUB_TEXT_MAX];
     size_t canonical_length = 0;
     int count;
     if (!text || !length || length >= GNB_UTC_HUB_TEXT_MAX || !output)
@@ -250,8 +249,10 @@ int gnb_utc_hub_parse(const char *text, size_t length, gnb_utc_hub_projection_t 
         strcpy(peer->manifest, fields[12]);
         ++parsed.count;
     }
-    if (gnb_utc_hub_format(&parsed, canonical, sizeof(canonical), &canonical_length) ||
-        canonical_length != length || memcmp(canonical, text, length))
+    /* Tokenization is finished. Reuse the private copy instead of putting
+     * a 128 KiB canonical buffer on a musl worker stack. */
+    if (gnb_utc_hub_format(&parsed, copy, length + 1U, &canonical_length) ||
+        canonical_length != length || memcmp(copy, text, length))
         goto invalid;
     *output = parsed;
     free(copy);
