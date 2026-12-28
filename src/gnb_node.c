@@ -17,6 +17,7 @@
 
 #include "gnb_node.h"
 #include <limits.h>
+#include <errno.h>
 #include <stddef.h>
 #include <time.h>
 #include <sys/time.h>
@@ -629,7 +630,7 @@ static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node
     if ( node->type & GNB_NODE_TYPE_STATIC_FWD ) {
         static_address_list  = (gnb_address_list_t *)&node->static_address_block;
         gnb_send_to_address(gnb_core, &static_address_list->array[0], payload);
-        goto finish;
+        return 0;
     }
     // gnb_core->conf->udp_socket_type 默认是 GNB_ADDR_TYPE_IPV4 | GNB_ADDR_TYPE_IPV6;
     if ( GNB_ADDR_TYPE_IPV4 == gnb_core->conf->udp_socket_type ) {
@@ -653,13 +654,24 @@ static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node
 
 send_by_ipv6:
     if ( (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) && memcmp(&node->udp_sockaddr6.sin6_addr,&in6addr_any,sizeof(struct in6_addr)) ) {
-        sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
+        ret = sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx],(void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6) );
         goto finish;
     }
 
 send_by_ipv4:
     ret = sendto(gnb_core->udp_ipv4_sockets[ node->socket4_idx ], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
 finish:
+    /* The TUN caller accounts bytes only after successful submission. A
+     * failed UDP write is not evidence that a different peer is healthy. */
+    if (ret != (int)GNB_PAYLOAD16_FRAME_SIZE(payload)) {
+#ifdef _WIN32
+        int code = WSAGetLastError();
+#else
+        int code = errno;
+#endif
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "UDP send failed: result=%d error=%d\n", ret, code);
+        return -1;
+    }
     return 0;
 }
 

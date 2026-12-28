@@ -685,6 +685,7 @@ static void* udp_loop_thread_func( void *data ) {
     uint64_t pre_usec = 0l;
     do {
         readfds = allset;
+        gnb_extensions_tick(gnb_core);
         //由于在Windows下pthread_kill不起作用，因此不能依靠信号打断 select，因此把select的超时时间设短
         timeout.tv_sec  = 0l;
         timeout.tv_usec = 10000l;

@@ -67,6 +67,9 @@ typedef struct {
 gnb_proxy_cfg_t *gnb_proxy_cfg_active(void);
 
 /* 加载/热更新：parse 失败不切换 active */
+#define GNB_PROXY_PROBE_INTERVAL 2
+#define GNB_PROXY_PROBE_CAP (GNB_PROXY_MAX_GROUPS * GNB_PROXY_MAX_EXITS)
+int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]);
 int  gnb_proxy_cfg_load(gnb_core_t *gnb_core, const char *conf_dir);
 /* 文件 mtime 变化则热载；可在准出路径定期调（内部 1s 节流） */
 void gnb_proxy_cfg_reload_if_changed(gnb_core_t *gnb_core);
@@ -78,6 +81,11 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
                                 uint32_t dst_ip, uint8_t proto,
                                 uint16_t src_port, uint16_t dst_port,
                                 uint16_t ip_id, int is_fragment);
+
+/* Pass the sequence only for a complete, payload-free initial TCP SYN. */
+gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *gnb_core, uint32_t src_ip,
+                               uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                               uint32_t sequence);
 
 /* proxy on|off（读锁内） */
 int gnb_proxy_enabled(void);
