@@ -107,7 +107,7 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
     address->ts_sec = index_service_worker_ctx->now_time_sec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         if ( index_service_worker_ctx->now_time_sec - key_address->last_post_addr6_sec < GNB_POST_ADDR_LIMIT_SEC ) {
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE POST receive addr=%u now_time_sec=%"PRIu64" last_post_addr6_sec=%"PRIu64" LIMIT\n", key_address->uuid64, index_service_worker_ctx->now_time_sec, key_address->last_post_addr6_sec);
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE POST receive nodeid=%llu now_time_sec=%llu last_post_addr6_sec=%llu LIMIT\n", key_address->uuid64, (gnb_uint64_t)index_service_worker_ctx->now_time_sec, (gnb_uint64_t)key_address->last_post_addr6_sec);
             key_address->last_post_addr6_sec = index_service_worker_ctx->now_time_sec;
             return;
         }
@@ -118,7 +118,7 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
 
     if ( AF_INET == sockaddress->addr_type ) {
         if ( index_service_worker_ctx->now_time_sec - key_address->last_post_addr4_sec < GNB_POST_ADDR_LIMIT_SEC ) {
-            GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE POST receive addr=%u now_time_sec=%"PRIu64" last_post_addr4_sec=%"PRIu64" LIMIT\n", key_address->uuid64, index_service_worker_ctx->now_time_sec, key_address->last_post_addr4_sec);
+            GNB_LOG2(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE POST receive nodeid=%llu now_time_sec=%llu last_post_addr4_sec=%llu LIMIT\n", key_address->uuid64, (gnb_uint64_t)index_service_worker_ctx->now_time_sec, (gnb_uint64_t)key_address->last_post_addr4_sec);
             key_address->last_post_addr4_sec = index_service_worker_ctx->now_time_sec;
             return;
         }
@@ -273,12 +273,12 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         // l_key_address 里面的地址未超时，将其移到双向链表的首部
         GNB_LRU32_MOVETOHEAD(index_service_worker_ctx->lru, request_addr_frame->data.src_key512, 64);
     } else {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST src[%llu] => [%llu] l_key_address[%s] time out now[%"PRIu64"] lastpost6[%"PRIu64"] lastpost4[%"PRIu64"]\n",
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST src[%llu] => [%llu] l_key_address[%s] time out now[%llu] lastpost6[%llu] lastpost4[%llu]\n",
                  src_uuid64, dst_uuid64,
                  gnb_get_hex_string128(request_addr_frame->data.src_key512,gnb_hex256_str1),
-                 index_service_worker_ctx->now_time_sec,
-                 l_key_address->last_post_addr6_sec,
-                 l_key_address->last_post_addr4_sec
+                 (gnb_uint64_t)index_service_worker_ctx->now_time_sec,
+                 (gnb_uint64_t)l_key_address->last_post_addr6_sec,
+                 (gnb_uint64_t)l_key_address->last_post_addr4_sec
         );
         return;
     }
@@ -301,12 +301,12 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         // r_key_address 里面的地址未超时，将其移到双向链表的首部
         GNB_LRU32_MOVETOHEAD(index_service_worker_ctx->lru, request_addr_frame->data.dst_key512, 64);
     } else {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST src[%llu] => [%llu] r_key_address[%s] time out now[%"PRIu64"] lastpost6[%"PRIu64"] lastpost4[%"PRIu64"]\n",
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST src[%llu] => [%llu] r_key_address[%s] time out now[%llu] lastpost6[%llu] lastpost4[%llu]\n",
                  src_uuid64, dst_uuid64,
                  gnb_get_hex_string128(request_addr_frame->data.dst_key512,gnb_hex256_str1),
-                 index_service_worker_ctx->now_time_sec,
-                 r_key_address->last_post_addr6_sec,
-                 r_key_address->last_post_addr4_sec
+                 (gnb_uint64_t)index_service_worker_ctx->now_time_sec,
+                 (gnb_uint64_t)r_key_address->last_post_addr6_sec,
+                 (gnb_uint64_t)r_key_address->last_post_addr4_sec
         );
         return;
     }
@@ -335,12 +335,12 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
     send_push_addr_frame(gnb_core->index_service_worker, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.src_key512, l_key_address, request_addr_frame->data.dst_key512, r_key_address);
     send_push_addr_frame(gnb_core->index_service_worker, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.dst_key512, r_key_address, request_addr_frame->data.src_key512, l_key_address);
 
-    GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST push addr src[%llu] => [%llu] r_key_address[%s] now[%"PRIu64"] lastpost6[%"PRIu64"] lastpost4[%"PRIu64"]\n",
+    GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST push addr src[%llu] => [%llu] r_key_address[%s] now[%llu] lastpost6[%llu] lastpost4[%llu]\n",
              src_uuid64, dst_uuid64,
              gnb_get_hex_string128(request_addr_frame->data.dst_key512,gnb_hex256_str1),
-             index_service_worker_ctx->now_time_sec,
-             r_key_address->last_post_addr6_sec,
-             r_key_address->last_post_addr4_sec
+             (gnb_uint64_t)index_service_worker_ctx->now_time_sec,
+             (gnb_uint64_t)r_key_address->last_post_addr6_sec,
+             (gnb_uint64_t)r_key_address->last_post_addr4_sec
     );
 }
 

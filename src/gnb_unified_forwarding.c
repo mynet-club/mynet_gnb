@@ -95,6 +95,9 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
         return -2;
     }
 
+    /* 设计定论（源头 128 字节安全余量）：
+     * 收包入口已将帧长上限限制为 payload_block_size - 128，此处在末尾追加 32 字节 foot
+     * 始终处于预留物理缓冲区之内，不在此处重复做容量检查。 */
     in_payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
     unified_forwarding_frame_foot = ( (void *)payload ) + in_payload_size;
     payload->sub_type = payload->sub_type | GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED;
@@ -143,6 +146,9 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
     }
 
     payload = pf_ctx->fwd_payload;
+    /* 设计定论（源头 128 字节安全余量）：
+     * 收包入口已将帧长上限限制为 payload_block_size - 128，此处在末尾追加 32 字节 foot
+     * 始终处于预留物理缓冲区之内，不在此处重复做容量检查。 */
     in_payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
     unified_forwarding_frame_foot = ( (void *)payload ) + in_payload_size;
     payload->sub_type = payload->sub_type | GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED_MULTI_PATH;
@@ -333,6 +339,8 @@ int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t
      *   3. 若 seq < array[min_seq_idx]：说明比最近收到的 32 个序号里最老的还旧，直接丢弃；
      *   4. 否则用新到的 seq 覆盖 array[min_seq_idx]（淘汰最老槽位），使窗口自动向前滑动。
      * - 配合 gnb_node_worker.c:sync_node() 每 10 秒清零最大槽位，防止对端时钟曾跳至未来并重启后窗口永久锁死。
+     * - 设计定论（简化防膨胀）：不在 gnb_node_t 新增字段、不做两阶段解密延后提交、不猜验解密后 IP 帧长度、
+     *   不做 10 秒时钟回拨复位；源地址合法性由 gnb_node_match_verified_ip() 统一把关，时钟异常靠 sync_node() 周期退位自愈。
      */
     int max_seq_idx = 0;
     int min_seq_idx = UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE - 1;

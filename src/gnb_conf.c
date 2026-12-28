@@ -147,35 +147,62 @@ int check_listen_string(char *listen_string) {
 
 void gnb_setup_listen_addr_port(char *listen_address_string, uint16_t *port_ptr, char *sockaddress_string, int addr_type) {
     int i;
-    char *host_string_end;
+    int max_host_len;
+    char *host_string_end = NULL;
+    char *bracket_end = NULL;
+    char *copy_end;
+    char *pb;
     char *p;
     int sockaddress_string_len;
-    sockaddress_string_len = strlen(sockaddress_string);
-    char *pb;
+
+    if ( NULL == listen_address_string || NULL == port_ptr || NULL == sockaddress_string ) {
+        return;
+    }
+    sockaddress_string_len = (int)strlen(sockaddress_string);
     if ( AF_INET6 == addr_type ) {
-        if ( '[' != sockaddress_string[0] ) {
+        if ( '[' != sockaddress_string[0] || sockaddress_string_len < 4 ) {
             return;
         }
-        host_string_end = sockaddress_string+1;
-        pb = sockaddress_string+1;
+        pb = sockaddress_string + 1;
         sockaddress_string_len -= 1;
+        max_host_len = 46;
     } else {
-        host_string_end = sockaddress_string;
         pb = sockaddress_string;
+        max_host_len = 16;
     }
+
     p = pb;
-    for ( i=0; i<sockaddress_string_len; i++ ) {
+    for ( i = 0; i < sockaddress_string_len; i++ ) {
         if ( ':' == *p ) {
             host_string_end = p;
+        } else if ( ']' == *p ) {
+            bracket_end = p;
         }
         p++;
     }
-    char *copy_end = host_string_end;
+    /* 必须存在 ':' 分隔符；若端口部分为空或括号位置不合法，直接返回避免越过 '\0' 越界读 */
+    if ( NULL == host_string_end || '\0' == *(host_string_end + 1) ) {
+        return;
+    }
+    if ( AF_INET6 == addr_type ) {
+        if ( NULL == bracket_end ) {
+            return;
+        }
+        /* 仅接受 "[addr:port]"（bracket_end 在端口末尾）或 "[addr]:port"（bracket_end 紧邻 host_string_end 左侧） */
+        if ( bracket_end > host_string_end && '\0' != *(bracket_end + 1) ) {
+            return;
+        }
+        if ( bracket_end < host_string_end && bracket_end != (host_string_end - 1) ) {
+            return;
+        }
+    }
+
+    copy_end = host_string_end;
     if ( AF_INET6 == addr_type && host_string_end > pb && ']' == *(host_string_end - 1) ) {
         copy_end = host_string_end - 1;
     }
     p = pb;
-    for ( i=0; i<sockaddress_string_len; i++ ) {
+    for ( i = 0; i < sockaddress_string_len && i < max_host_len; i++ ) {
         if ( p == copy_end ) {
             break;
         }
@@ -183,7 +210,5 @@ void gnb_setup_listen_addr_port(char *listen_address_string, uint16_t *port_ptr,
         p++;
     }
     listen_address_string[i] = '\0';
-    p = host_string_end + 1;
-    *port_ptr = strtoul(p, NULL, 10);
-    return;
+    *port_ptr = (uint16_t)strtoul(host_string_end + 1, NULL, 10);
 }

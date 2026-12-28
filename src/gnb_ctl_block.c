@@ -19,7 +19,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
-#include <inttypes.h>      /* PRIu64:uint64_t 的跨平台打印 */
 
 #include "gnb_def.h"
 #include "gnb_ctl_block.h"
@@ -180,7 +179,7 @@ gnb_ctl_block_t *gnb_ctl_block_init(gnb_ctl_block_t *ctl_block, void *memory, ui
 
 	/* 与 gnb_ctl_block_size() 必须逐字节一致; 不一致说明两处布局漂移, 立即暴露而非静默越界 */
 	if ( offset != gnb_ctl_block_size(payload_block_size, node_num, pf_worker_num) ) {
-		fprintf(stderr, "gnb_ctl_block: layout mismatch (offset=%" PRIu64 ")\n", offset);
+		fprintf(stderr, "gnb_ctl_block: layout mismatch (offset=%llu)\n", (gnb_uint64_t)offset);
 		abort();
 	}
 
@@ -234,7 +233,7 @@ int gnb_get_ctl_block(gnb_ctl_block_t *ctl_block, const char *ctl_block_file, in
     memory = gnb_mmap_get_block(ctl_block->mmap_block);
     mem_magic_number = (char *)memory;
     if ( 'G' != mem_magic_number[0] || 'N' != mem_magic_number[1] || 'B' != mem_magic_number[2] ) {
-        return -1;
+        goto finish_error;
     }
     now_sec = gnb_timestamp_sec();
     gnb_ctl_block_setup(ctl_block, memory);

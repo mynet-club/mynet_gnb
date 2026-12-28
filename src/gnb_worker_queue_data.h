@@ -40,7 +40,9 @@ typedef struct _gnb_worker_queue_data_t {
     //这里可以定义宏方便操作union
 } gnb_worker_queue_data_t;
 
-//这个块不能太大，在嵌入设备上，这里是占用内存的大头
+/* 设计定论（Worker 队列块尺寸 640B 核算）：
+ * 嵌入式环境下需严格控制队列内存，同时须容纳最大控制帧 push_addr_frame_t（入队需求 548 字节，
+ * 原 512 字节会导致 PUSH_ADDR 被丢弃）；640 字节兼顾结构体边界余量且为 64 字节 CPU 缓存行整数倍，切勿随意调小。 */
 #define GNB_NODE_WORKER_QUEUE_BLOCK_SIZE          640
 #define GNB_INDEX_WORKER_QUEUE_BLOCK_SIZE         640
 #define GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE 640

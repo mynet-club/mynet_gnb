@@ -753,6 +753,7 @@ void local_node_file_config(gnb_conf_t *conf) {
                 exit(1);
             }
             if ( !strncmp(value, "off", sizeof("off")-1) ) {
+                conf->zip = GNB_ZIP_OFF;
                 conf->zip_level = 0;
             } else if ( !strncmp(value, "auto", sizeof("auto")-1) ) {
                 conf->zip = GNB_ZIP_AUTO;
@@ -780,7 +781,9 @@ void local_node_file_config(gnb_conf_t *conf) {
             if ( value_int < -1 ) {
                 value_int = -1;
             }
-            conf->zip_level = value_int;
+            if ( GNB_ZIP_OFF != conf->zip ) {
+                conf->zip_level = value_int;
+            }
         }
         if ( !strncmp(line_buffer, "memory", sizeof("memory")-1) ) {
             num = sscanf(line_buffer, "%32[^ ] %16s", field, value);
@@ -847,6 +850,9 @@ void local_node_file_config(gnb_conf_t *conf) {
     }
     if ( conf->pf_worker_num > 0 ) {
         conf->unified_forwarding = GNB_UNIFIED_FORWARDING_OFF;
+    }
+    if ( GNB_ZIP_OFF == conf->zip ) {
+        conf->zip_level = 0;
     }
     switch (conf->memory) {
     case GNB_MEMORY_SCALE_TINY:

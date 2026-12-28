@@ -102,6 +102,9 @@ static void send_broadcast4(gnb_es_ctx *es_ctx, struct sockaddr_in *src_address_
              gnb_in4_addr_str(&broadcast_address_st.sin_addr.s_addr,   gnb_address_static_str2, 0)
     );
     broadcast_socket = socket(AF_INET, SOCK_DGRAM, 0);
+    if ( broadcast_socket < 0 ) {
+        return;
+    }
 
     on = 1;
 
@@ -163,6 +166,11 @@ static void handle_discover_lan_in_frame(gnb_es_ctx *es_ctx, gnb_payload16_t *in
 
     if ( NULL == dst_node ) {
         GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame error dst node[%llu] not found!\n", in_src_uuid64);
+        return;
+    }
+    if ( 0 == discover_lan_in_frame->data.src_port4
+         || 0 != memcmp(dst_node->key512, discover_lan_in_frame->data.src_key512, 64) ) {
+        GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame invalid key512 or port src_node[%llu]\n", in_src_uuid64);
         return;
     }
 
@@ -245,8 +253,10 @@ void gnb_discover_in_lan_ipv4(gnb_es_ctx *es_ctx) {
         if ( IfOperStatusUp != pCurrAddresses->OperStatus ) {
             goto next;
         }
-        WideCharToMultiByte(CP_ACP,WC_COMPOSITECHECK,pCurrAddresses->Description,-1,description_string,256,NULL,NULL);
-        WideCharToMultiByte(CP_ACP,WC_COMPOSITECHECK,pCurrAddresses->FriendlyName,-1,friendlyname_string,256,NULL,NULL);
+        memset(description_string, 0, sizeof(description_string));
+        memset(friendlyname_string, 0, sizeof(friendlyname_string));
+        WideCharToMultiByte(CP_ACP, WC_COMPOSITECHECK, pCurrAddresses->Description, -1, description_string, sizeof(description_string) - 1, NULL, NULL);
+        WideCharToMultiByte(CP_ACP, WC_COMPOSITECHECK, pCurrAddresses->FriendlyName, -1, friendlyname_string, sizeof(friendlyname_string) - 1, NULL, NULL);
         GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "IfIndex[%u] Adapter name: [%s] Adapter Description[%s]\n", pCurrAddresses->IfIndex, pCurrAddresses->AdapterName, description_string);
 
         pUnicast = pCurrAddresses->FirstUnicastAddress;
@@ -309,10 +319,12 @@ void gnb_discover_in_lan_ipv4(gnb_es_ctx *es_ctx) {
         }
         in = (struct sockaddr_in *)ifa->ifa_addr;
         broadcast_in = (struct sockaddr_in *)ifa->ifa_broadaddr;
-        GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "ifa->ifa_name[%s] [%s] broadcast[%s]\n", ifa->ifa_name,
-                gnb_in4_addr_str(&in->sin_addr.s_addr,           gnb_address_static_str1, 0),
-                gnb_in4_addr_str(&broadcast_in->sin_addr.s_addr, gnb_address_static_str2, 0)
-        );
+        if ( NULL != broadcast_in ) {
+            GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "ifa->ifa_name[%s] [%s] broadcast[%s]\n", ifa->ifa_name,
+                    gnb_in4_addr_str(&in->sin_addr.s_addr,           gnb_address_static_str1, 0),
+                    gnb_in4_addr_str(&broadcast_in->sin_addr.s_addr, gnb_address_static_str2, 0)
+            );
+        }
         send_broadcast4(es_ctx, in, broadcast_in);
     }
     freeifaddrs(ifaddr);

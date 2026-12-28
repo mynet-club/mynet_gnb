@@ -50,7 +50,7 @@ static int pf_tun_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
     char dst_ipv6_string[INET6_ADDRSTRLEN];
     struct iphdr   *ip_frame_head  = (struct iphdr*  )(pf_ctx->fwd_payload->data + gnb_core->tun_payload_offset);
     struct ip6_hdr *ip6_frame_head = (struct ip6_hdr*)(pf_ctx->fwd_payload->data + gnb_core->tun_payload_offset);
-    static uint64_t seq = 0;
+    static gnb_uint64_t seq = 0;
     seq++;
     if ( 0x4 != ip_frame_head->version && 0x6 != ip_frame_head->version ) {
         GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"dump pf_tun_frame_cb 0x4!=ip_frame_head->version 0x6!=ip_frame_head->version version[%x]\n", ip_frame_head->version);
@@ -60,7 +60,7 @@ static int pf_tun_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
         inet_ntop(AF_INET, &ip_frame_head->saddr, src_ipv4_string, INET_ADDRSTRLEN);
         inet_ntop(AF_INET, &ip_frame_head->daddr, dst_ipv4_string, INET_ADDRSTRLEN);
 
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"tun seq[%"PRIu64"]%s > %s out:%u\n",seq,
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"tun seq[%llu]%s > %s out:%u\n",seq,
                   src_ipv4_string, dst_ipv4_string,
                   gnb_payload16_size(pf_ctx->fwd_payload));
 
@@ -78,7 +78,7 @@ static int pf_tun_frame_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
         inet_ntop(AF_INET6, &ip6_frame_head->ip6_src, src_ipv6_string, INET6_ADDRSTRLEN);
         inet_ntop(AF_INET6, &ip6_frame_head->ip6_dst, dst_ipv6_string, INET6_ADDRSTRLEN);
 
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"tun seq[%"PRIu64"][%s][%s] > [%s][%s] out:%u\n", seq,
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"tun seq[%llu][%s][%s] > [%s][%s] out:%u\n", seq,
                   src_ipv6_string, src_ipv4_string,
                   dst_ipv6_string, dst_ipv4_string,
                   gnb_payload16_size(pf_ctx->fwd_payload));
@@ -110,10 +110,10 @@ static int pf_inet_fwd_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_c
     char dst_ipv6_string[INET6_ADDRSTRLEN];
     struct iphdr   *ip_frame_head  = (struct iphdr  *)pf_ctx->ip_frame;
     struct ip6_hdr *ip6_frame_head = (struct ip6_hdr*)pf_ctx->ip_frame;
-    static uint64_t seq = 0;
+    static gnb_uint64_t seq = 0;
     seq++;
     if ( gnb_core->local_node->uuid64 != pf_ctx->dst_uuid64 ) {
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%"PRIu64"] [%llu] < [%llu] in:%u\n",seq, pf_ctx->dst_uuid64, pf_ctx->src_uuid64, gnb_payload16_size(pf_ctx->fwd_payload));
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%llu] [%llu] < [%llu] in:%u\n",seq, pf_ctx->dst_uuid64, pf_ctx->src_uuid64, gnb_payload16_size(pf_ctx->fwd_payload));
         return pf_ctx->pf_status;
     }
     if ( 0x4 != ip_frame_head->version && 0x6 != ip_frame_head->version ) {
@@ -123,7 +123,7 @@ static int pf_inet_fwd_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_c
     if ( 0x4 == ip_frame_head->version ) {
         inet_ntop(AF_INET, &ip_frame_head->saddr, src_ipv4_string, INET_ADDRSTRLEN);
         inet_ntop(AF_INET, &ip_frame_head->daddr, dst_ipv4_string, INET_ADDRSTRLEN);
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%"PRIu64"] [%llu]%s < [%llu]%s in:%u\n",seq,
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%llu] [%llu]%s < [%llu]%s in:%u\n",seq,
                   pf_ctx->dst_uuid64,dst_ipv4_string,
                   pf_ctx->src_uuid64,src_ipv4_string,
                   gnb_payload16_size(pf_ctx->fwd_payload));
@@ -132,7 +132,7 @@ static int pf_inet_fwd_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_c
     if ( 0x6 == ip_frame_head->version ) {
         inet_ntop(AF_INET6, &ip6_frame_head->ip6_src, src_ipv6_string, INET6_ADDRSTRLEN);
         inet_ntop(AF_INET6, &ip6_frame_head->ip6_dst, dst_ipv6_string, INET6_ADDRSTRLEN);
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%"PRIu64"] [%llu]%s < [%llu]%s in:%u\n",seq,
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_PF,"inet dump[%llu] [%llu]%s < [%llu]%s in:%u\n",seq,
                   pf_ctx->dst_uuid64, dst_ipv6_string,
                   pf_ctx->src_uuid64, src_ipv6_string,
                   gnb_payload16_size(pf_ctx->fwd_payload));

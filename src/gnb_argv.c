@@ -318,7 +318,6 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
       { "node-cache-file",           required_argument,  0, SET_NODE_CACHE_FILE },
 
       { "log-file-path",             required_argument,  0,     SET_LOG_FILE_PATH },
-      { "log-udp6",                  optional_argument,  &flag, SET_LOG_UDP6 },
       { "log-udp4",                  optional_argument,  &flag, SET_LOG_UDP4 },
 
       { "log-udp-type",              required_argument,  0,   SET_LOG_UDP_TYPE },
@@ -515,10 +514,19 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
             }
             break;
         case SET_ZIP:
-            if ( !strncmp(optarg, "auto", sizeof("auto")-1) ) {
+            if ( !strncmp(optarg, "off", sizeof("off")-1) ) {
+                conf->zip = GNB_ZIP_OFF;
+                conf->zip_level = 0;
+            } else if ( !strncmp(optarg, "auto", sizeof("auto")-1) ) {
                 conf->zip = GNB_ZIP_AUTO;
+                if ( 0 == conf->zip_level ) {
+                    conf->zip_level = 1;
+                }
             } else if ( !strncmp(optarg, "force", sizeof("force")-1) ) {
                 conf->zip = GNB_ZIP_FORCE;
+                if ( 0 == conf->zip_level ) {
+                    conf->zip_level = 1;
+                }
             } else {
                 conf->zip = GNB_ZIP_AUTO;
             }
@@ -765,6 +773,9 @@ gnb_conf_t* gnb_argv(int argc,char *argv[]) {
     if ( conf->pf_worker_num > 0 ) {
         conf->unified_forwarding = GNB_UNIFIED_FORWARDING_OFF;
     }
+    if ( GNB_ZIP_OFF == conf->zip ) {
+        conf->zip_level = 0;
+    }
     gnb_addr_secure = conf->addr_secure;
     switch (conf->memory) {
     case GNB_MEMORY_SCALE_TINY:
@@ -956,7 +967,6 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --node-worker-queue           node  worker queue length\n");
     printf("      --index-worker-queue          index worker queue length\n");
     printf("      --index-service-worker-queue  index service worker queue length\n");
-    printf("      --packet-filter-worker-queue  packet filter worker queue length\n");
 
     printf("      --port-detect                 node address detect port range,start,end\n");
     printf("      --detect-interval             <step_usec>,<full_sec> node address detect interval (microseconds,seconds) default %u,%u\n",
@@ -967,7 +977,7 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --crypto-key-update-interval  crypto key update interval, \"hour\",\"minute\",none default:\"none\"\n");
     printf("      --multi-index-type            \"simple-fault-tolerant\",\"simple-load-balance\",\"full\" default:\"simple-load-balance\"\n");
 
-    printf("      --zip                         \"auto\", \"force\" default:\"auto\"\n");
+    printf("      --zip                         \"auto\",\"force\",\"off\" default:\"auto\"\n");
     printf("      --zip-level                   \"0\": no compression \"1\": best speed,\"9\": best compression\n");
 
     printf("      --multi-forward-type          \"simple-fault-tolerant\",\"simple-load-balance\" default:\"simple-fault-tolerant\"\n");
@@ -995,9 +1005,7 @@ static void show_useage(int argc,char *argv[]) {
     printf("      --index-service-worker        \"on\",\"off\" default:\"on\"\n");
     printf("      --node-detect-worker          \"on\",\"off\" default:\"on\"\n");
 
-    #ifdef __UNIX_LIKE_OS__
-    printf("      --pf-worker                   [0-128] number of the packet filter worker default:0; cannot be used with --unified-forwarding, only for unix-like os\n");
-    #endif
+    printf("      --pf-worker                   [0-128] number of the packet filter worker default:0; cannot be used with --unified-forwarding\n");
 
     printf("      --memory                      \"tiny\",\"small\",\"large\",\"huge\" default:\"tiny\"\n");
     printf("      --ur0                         universal relay type 0 \"on\",\"off\" default:\"off\"\n");

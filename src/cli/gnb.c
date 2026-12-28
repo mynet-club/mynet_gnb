@@ -53,6 +53,12 @@ void signal_alrm_handler(int signum) {
     return;
 }
 
+/*
+ * 设计定论（无新增全局符号原则）：
+ * 工程需兼顾移动端多 core 实例移植，严禁新增全局原子标志符号；
+ * 信号处理器直接复用共享内存中的 gnb_core_flag 状态位（热重启 munmap 窗口期由主线程临时 SIG_IGN 屏蔽），
+ * 启动完成注册信号前收到 SIGHUP/SIGTERM 按系统默认行为终止属正常现象。
+ */
 void signal_handler(int signum) {
     #ifdef __UNIX_LIKE_OS__
     if ( SIGHUP == signum ) {
@@ -324,15 +330,19 @@ void setup_log_ctx(gnb_conf_t *conf, gnb_log_ctx_t *log) {
         log->output_type = GNB_LOG_OUTPUT_NONE;
     }
     if ( '\0' != conf->log_path[0] ) {
+        int path_changed = (0 != strncmp(log->log_file_path, conf->log_path, PATH_MAX));
         snprintf(log->log_file_path, PATH_MAX, "%s", conf->log_path);
-        if ( 0 == conf->public_index_service ) {
-            snprintf(log->log_file_name_std,   PATH_MAX+NAME_MAX, "%s/std.log",   conf->log_path);
-            snprintf(log->log_file_name_debug, PATH_MAX+NAME_MAX, "%s/debug.log", conf->log_path);
-            snprintf(log->log_file_name_error, PATH_MAX+NAME_MAX, "%s/error.log", conf->log_path);
-        } else {
-            snprintf(log->log_file_name_std,   PATH_MAX+NAME_MAX, "%s/std.%d.log",   conf->log_path, conf->udp4_ports[0]);
-            snprintf(log->log_file_name_debug, PATH_MAX+NAME_MAX, "%s/debug.%d.log", conf->log_path, conf->udp4_ports[0]);
-            snprintf(log->log_file_name_error, PATH_MAX+NAME_MAX, "%s/error.%d.log", conf->log_path, conf->udp4_ports[0]);
+        /* 仅在路径发生变化或首次初始化时重置默认文件名，避免调整日志等级时覆盖 gnb_ctl 设置的自定义文件名 */
+        if ( path_changed || '\0' == log->log_file_name_std[0] ) {
+            if ( 0 == conf->public_index_service ) {
+                snprintf(log->log_file_name_std,   PATH_MAX+NAME_MAX, "%s/std.log",   conf->log_path);
+                snprintf(log->log_file_name_debug, PATH_MAX+NAME_MAX, "%s/debug.log", conf->log_path);
+                snprintf(log->log_file_name_error, PATH_MAX+NAME_MAX, "%s/error.log", conf->log_path);
+            } else {
+                snprintf(log->log_file_name_std,   PATH_MAX+NAME_MAX, "%s/std.%d.log",   conf->log_path, conf->udp4_ports[0]);
+                snprintf(log->log_file_name_debug, PATH_MAX+NAME_MAX, "%s/debug.%d.log", conf->log_path, conf->udp4_ports[0]);
+                snprintf(log->log_file_name_error, PATH_MAX+NAME_MAX, "%s/error.%d.log", conf->log_path, conf->udp4_ports[0]);
+            }
         }
         log->output_type |= GNB_LOG_OUTPUT_FILE;
     } else {
@@ -433,21 +443,6 @@ void setup_log_ctx(gnb_conf_t *conf, gnb_log_ctx_t *log) {
     return;
 }
 
-#ifdef _WIN32
-BOOL CALLBACK CosonleHandler(DWORD ev) {
-    switch (ev) {
-    case CTRL_CLOSE_EVENT:
-    case    CTRL_C_EVENT:
-        gnb_core_stop(gnb_core);
-        exit(0);
-    default:
-        exit(0);
-        break;
-    }
-    return TRUE;
-}
-#endif
-
 void log_out_description(gnb_log_ctx_t *log) {
     GNB_LOG1(log, GNB_LOG_ID_CORE, "%s\n", GNB_VERSION_STRING);
     GNB_LOG1(log, GNB_LOG_ID_CORE, "%s\n", GNB_COPYRIGHT_STRING);
@@ -506,10 +501,19 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
         }
         
         if ( GNB_LOG_TRIGGER_UNSET != gnb_core->ctl_block->core_zone->log_trigger ) {
-            if ( GNB_LOG_TRIGGER_SETUP & gnb_core->ctl_block->core_zone->log_trigger ) {
+            uint32_t trigger = gnb_core->ctl_block->core_zone->log_trigger;
+            /* 若同时触发 SETUP 与 ROTATE 且日志目录发生变化，先在旧目录归档并关闭旧文件，再切至新目录打开 */
+            if ( (GNB_LOG_TRIGGER_SETUP & trigger)
+                 && (GNB_LOG_TRIGGER_ROTATE & trigger)
+                 && '\0' != gnb_core->log->log_file_path[0]
+                 && 0 != strncmp(gnb_core->log->log_file_path, gnb_core->conf->log_path, PATH_MAX) ) {
+                gnb_log_file_open_rotate(gnb_core->log, 1);
+                gnb_log_close(gnb_core->log);
+            }
+            if ( GNB_LOG_TRIGGER_SETUP & trigger ) {
                 setup_log_ctx(gnb_core->conf, gnb_core->log);
             }
-            if ( GNB_LOG_TRIGGER_ROTATE & gnb_core->ctl_block->core_zone->log_trigger ) {
+            if ( GNB_LOG_TRIGGER_ROTATE & trigger ) {
                 gnb_log_file_open_rotate(gnb_core->log, 1);
             }
             gnb_core->ctl_block->core_zone->log_trigger = GNB_LOG_TRIGGER_UNSET;
@@ -569,7 +573,8 @@ int main (int argc,char *argv[]) {
     WSADATA wsaData;
     int err;
     err = WSAStartup(MAKEWORD(2, 2), &wsaData );
-    SetConsoleCtrlHandler(CosonleHandler, TRUE);
+    /* 设计定论：Windows 热重启由 gnb_ctl 共享内存触发，有意不注册 SetConsoleCtrlHandler 回调，
+     * 避免独立回调线程与主线程停机/热重启竞态及 CTRL_LOGOFF_EVENT 误杀进程。 */
     #endif
 
     conf = gnb_argv(argc, argv);
@@ -610,8 +615,19 @@ int main (int argc,char *argv[]) {
         self_test();
     }
     if ( 0 == gnb_core->conf->public_index_service ) {
-		gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
-        gnb_core_start(gnb_core);
+        gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
+        if ( 0 != gnb_core_start(gnb_core) ) {
+            #ifdef __UNIX_LIKE_OS__
+            if ( '\0' != gnb_core->conf->pid_file[0] ) {
+                unlink(gnb_core->conf->pid_file);
+            }
+            #endif
+            gnb_core_release(gnb_core);
+            #ifdef _WIN32
+            WSACleanup();
+            #endif
+            return 1;
+        }
     } else {
         gnb_core_index_service_start(gnb_core);
     }
@@ -691,9 +707,12 @@ primary_process_loop:
         self_test();
     }
     if ( 0 == gnb_core->conf->public_index_service && 0 == gnb_core->conf->lite_mode ) {
-		//这里又开始多线程了
-        gnb_core_start(gnb_core);
-		gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
+        //这里又开始多线程了
+        if ( 0 != gnb_core_start(gnb_core) ) {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "hot restart gnb_core_start failed!\n");
+            exit(1);
+        }
+        gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
         #ifdef __UNIX_LIKE_OS__
         signal(SIGTERM, signal_handler);
         signal(SIGINT,  signal_handler);
