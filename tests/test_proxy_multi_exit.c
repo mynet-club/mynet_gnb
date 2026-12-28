@@ -326,6 +326,27 @@ static void test_flow_and_frag_failover_stability(void) {
     assert(gnb_proxy_cfg_load(&g_core, g_confdir) == 0);
     assert(gnb_proxy_pick_flow(&g_core, src, dst, IPPROTO_TCP, 42000, 443, 4, 0) == b);
 
+    /* A healthy tunnel can still black-hole new TCP connections. Only a
+     * retransmitted SYN on the same flow can switch to the other exit. */
+    assert(gnb_proxy_pick_syn(&g_core, src, dst, 42010, 443, 10) == b);
+    sleep(1);
+    assert(gnb_proxy_pick_syn(&g_core, src, dst, 42010, 443, 10) == b);
+    write_conf("role client\nproxy on\n[default]\nexit 3001 w=10 order=1\nexit 3002 w=10 order=1\n");
+    assert(gnb_proxy_cfg_load(&g_core, g_confdir) == 0);
+    gnb_node_t *first = gnb_proxy_pick_syn(&g_core, src, dst, 42011, 443, 42);
+    assert(first == a || first == b);
+    gnb_node_t *est = gnb_proxy_pick_syn(&g_core, src, dst, 42012, 443, 43);
+    assert(gnb_proxy_pick_flow(&g_core, src, dst, IPPROTO_TCP, 42012, 443, 9, 0) == est);
+    gnb_node_t *reuse = gnb_proxy_pick_syn(&g_core, src, dst, 42013, 443, 44);
+    sleep(1);
+    gnb_node_t *retry = gnb_proxy_pick_syn(&g_core, src, dst, 42011, 443, 42);
+    assert(retry == (first == a ? b : a));
+    assert(gnb_proxy_pick_syn(&g_core, src, dst, 42012, 443, 43) == est);
+    assert(gnb_proxy_pick_syn(&g_core, src, dst, 42013, 443, 45) == reuse);
+    sleep(1);
+    assert(gnb_proxy_pick_syn(&g_core, src, dst, 42011, 443, 42) == retry);
+    assert(gnb_proxy_pick_flow(&g_core, src, dst, IPPROTO_TCP, 42011, 443, 8, 0) == retry);
+
     /* 5) proxy off 热更新后，已有流立刻返回 NULL */
     write_conf("role client\nproxy off\n[default]\nexit 3002 w=10\n");
     assert(gnb_proxy_cfg_load(&g_core, g_confdir) == 0);

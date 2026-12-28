@@ -110,6 +110,8 @@ handle_ip_frame:
         uint16_t src_port = 0, dst_port = 0;
         uint16_t ip_id = 0;
         int is_fragment = 0;
+        int initial_syn = 0;
+        uint32_t syn_sequence = 0;
         if (0x4 == ip_frame_head->version) {
             src_ip = *((uint32_t *)&ip_frame_head->saddr);
             proto = ip_frame_head->protocol;
@@ -124,9 +126,22 @@ handle_ip_frame:
                 memcpy(ports, (const unsigned char *)ip_frame_head + offset, sizeof(ports));
                 src_port = ntohs(ports[0]);
                 dst_port = ntohs(ports[1]);
+                /* Restrict retries to pure connection setup. Never replay
+                 * data (including TCP Fast Open) through an alternate exit. */
+                if (proto == IPPROTO_TCP && offset + 20 <= (size_t)pf_ctx->ip_frame_size) {
+                    const unsigned char *tcp = (const unsigned char *)ip_frame_head + offset;
+                    size_t header = (size_t)(tcp[12] >> 4) * 4;
+                    if ((tcp[13] & 0x3f) == 0x02 && header >= 20 &&
+                        offset + header == (size_t)pf_ctx->ip_frame_size) {
+                        initial_syn = 1;
+                        memcpy(&syn_sequence, tcp + 4, sizeof(syn_sequence));
+                    }
+                }
             }
         }
-        gnb_node_t *exit_node = gnb_proxy_pick_flow(gnb_core, src_ip, dst_ip_int,
+        gnb_node_t *exit_node = initial_syn
+            ? gnb_proxy_pick_syn(gnb_core, src_ip, dst_ip_int, src_port, dst_port, syn_sequence)
+            : gnb_proxy_pick_flow(gnb_core, src_ip, dst_ip_int,
                                                     proto, src_port, dst_port, ip_id, is_fragment);
         if ( NULL != exit_node ) {
             pf_ctx->dst_node = exit_node;

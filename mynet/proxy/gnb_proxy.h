@@ -82,6 +82,11 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *gnb_core, uint32_t src_ip,
                                 uint16_t src_port, uint16_t dst_port,
                                 uint16_t ip_id, int is_fragment);
 
+/* Pass the sequence only for a complete, payload-free initial TCP SYN. */
+gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *gnb_core, uint32_t src_ip,
+                               uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                               uint32_t sequence);
+
 /* proxy on|off（读锁内） */
 int gnb_proxy_enabled(void);
 /* client/both 才做准出选路；server 只放行，不选 exit */
