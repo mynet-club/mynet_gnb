@@ -86,8 +86,11 @@ verify() {
                 die "historical main cannot be relabelled"
             return 0 ;;
         beta)
-            [ "$version" = 1.7.0 ] && [ "$tag" = "v$version-beta" ] && [ "$exception" = none ] ||
-                die "expected v$version-beta without exception" ;;
+            [ "$version" = 1.7.1-beta ] && [ "$tag" = "v$version" ] && [ "$exception" = none ] ||
+                die "expected v1.7.1-beta without exception"
+            git -C "$ROOT" show "$source:src/gnb_version.h" |
+                grep -Eq '^#define[[:space:]]+GNB_VERSION_STRING[[:space:]]+"GNB version 1[.]7[.]1-beta  protocol version 1[.]7[.]0"$' ||
+                die "managed binary version or protocol mismatch" ;;
         *) die "unsupported source channel $ch" ;;
     esac
     [ "$scope" = internal ] && [ "$(require "$ch" patch_package)" = integrated ] &&

@@ -1,11 +1,11 @@
 # GNB release matrix
 
-> 本地 Git `main` 已集成 12 月 29 日 Frame、启动失败修复及 Beta 的 Probe、Proxy 和 OpenWrt 支持。源码版本为 `1.7.0.1-beta`，协议为 `1.7.0`。该提交只用于开发验证。旧的已撤回候选仍保留在归档中。
+> 受管候选为 `1.7.1-beta`，协议保持 `1.7.0`。采用三段版本以兼容现有更新器。源码来自 12 月 29 日 Frame 及合并后的 Probe、Proxy、OpenWrt、移动端与启动修复。
 >
-> 发行取 `packages/RELEASE-SOURCES` 和产品发行锁指定的提交。受管 Beta 仍为 `1.7.0-beta`，开发工作树为 `mynet_gnb_integration`。发行表中的 `main` 行保留历史回滚来源，不能用当前 Git HEAD 替代。见[维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。
+> 在 `mynet_gnb_main` 读取 `packages/RELEASE-SOURCES` 的 beta 行并与产品发行锁交叉校验。只允许内部验证，外部分发需另行授权。保留 main 行的历史回滚来源，不使用已撤回的 1.7.0.1 或过渡版本 1.7.0.2-beta。
 
 ```sh
-sh scripts/release-sources.sh verify beta v1.7.0-beta
+sh scripts/release-sources.sh verify beta v1.7.1-beta
 python3 scripts/gnb_status.py --channel beta --json
 ```
 

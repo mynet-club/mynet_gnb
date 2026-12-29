@@ -60,7 +60,7 @@ jobs:
           sudo apt-get $APT_OPTS update -qq </dev/null
           sudo apt-get $APT_OPTS install -y build-essential
 
-      - name: Check lock selection and the first Stable exception
+      - name: Check internal candidate and historical rollback locks
         run: |
           python3 tests/test_release_sources.py -v
           python3 tests/test_gnb_status.py -v
@@ -75,7 +75,7 @@ jobs:
             sha=$(sh scripts/release-sources.sh require "$ch" release_source_commit) || exit 1
             version=$(sh scripts/release-sources.sh require "$ch" src_version) || exit 1
             case "$ch" in
-              beta) tag="v$version-beta" ;;
+              beta) tag="v$version" ;;
               *) exit 1 ;;
             esac
             sh scripts/release-sources.sh verify "$ch" "$tag" || exit 1
@@ -84,7 +84,7 @@ jobs:
                make -C "$work/tests" check-proxy check-forwarding &&
                make -C "$work" -f Makefile.linux -j2 gnb &&
                "$work/gnb" --version > "$work/version.out" &&
-               grep -Fq "GNB version Dev $version  protocol version 1.7.0" "$work/version.out" &&
+               grep -Fq "GNB version $version  protocol version 1.7.0" "$work/version.out" &&
                grep -Eq '^Features: probe-v1 probe-v2 proxy( |$)' "$work/version.out"; then
               passed="$passed $ch"
               echo "$ch $sha PASS" >> "$GITHUB_STEP_SUMMARY"

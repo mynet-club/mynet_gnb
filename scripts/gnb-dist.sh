@@ -3,7 +3,7 @@
 #
 #   sh scripts/gnb-dist.sh --channel beta --os darwin --arch arm64
 #                          [--make make] [--make-var K=V] [--target install]
-#                          [--strip-cmd strip] [--tag v1.7.0-beta]
+#                          [--strip-cmd strip] [--tag v1.7.1-beta]
 #                          [--out DIR] [--dist-dir DIR] [--archive] [--keep]
 #
 # 职责边界（docs/gnb-maintenance-plan.md「开发与发行的职责边界」、§8C）：
@@ -120,7 +120,6 @@ esac
 
 if [ -z "$TAG" ]; then
     TAG="v$SRC_VERSION"
-    [ "$CHANNEL" != beta ] || TAG="$TAG-beta"
 fi
 # 开发包快照的 version 文件仍写 1.6.8，不标记就会和真正从已发行 1.6.8 出的包同名，
 # 而发布表按文件名 {name}_{platform}_{arch}_{version} 解析，两者会并成同一版本。
@@ -130,7 +129,7 @@ sh "$RS_SH" verify "$CHANNEL" "$TAG"
 case "$AUTHOR_IDENTITY" in
     opengnb/opengnb@*) : ;;
     zip-sha256:*) if [ "$CHANNEL" = beta ] && [ "$PUBLISH" = internal ]; then
-        [ "$TAG" = "v$SRC_VERSION-beta" ] || die "beta tag must be v$SRC_VERSION-beta"
+        [ "$TAG" = "v$SRC_VERSION" ] || die "beta tag must be v$SRC_VERSION"
     else
         case "$TAG" in *-dev*) : ;; *) TAG="$TAG-dev" ;; esac
     fi ;;

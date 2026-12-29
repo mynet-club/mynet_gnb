@@ -1,4 +1,4 @@
-"""Read-only checks for the 1.7.0 transition. Negative cases use private copies."""
+"""Read-only checks for the internal 1.7.1 candidate. Negative cases use private copies."""
 import os
 from pathlib import Path
 import shutil
@@ -31,12 +31,13 @@ class SourceContract(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stderr)
 
     def test_only_beta_active(self):
-        self.verify("beta", "v1.7.0-beta", True)
+        self.verify("beta", "v1.7.1-beta", True)
         self.verify("main", "v1.6.9.2", True)
         for channel in ("stable", "beta", "main", "dev"):
-            for tag in ("v1.7.0.1", "v1.7.0", "v1.7.1-beta"):
+            for tag in ("v1.7.0.1", "v1.7.0", "v1.7.0.1-beta", "v1.7.0-beta", "v1.7.0.2-beta",
+                        "v1.7.1", "v1.7.1-beta-beta"):
                 self.verify(channel, tag, False)
-        self.verify("stable", "v1.7.0-beta", False)
+        self.verify("stable", "v1.7.1-beta", False)
 
     def test_reject_changed_beta_contract(self):
         text = self.lock.read_text()
@@ -47,10 +48,10 @@ class SourceContract(unittest.TestCase):
                 fields = row.split("|")
                 fields[column] = invalid
                 self.lock.write_text(text.replace(row, "|".join(fields)))
-                self.verify("beta", "v1.7.0-beta", False)
+                self.verify("beta", "v1.7.1-beta", False)
         for replacement in ("", row + "\n" + row):
             self.lock.write_text(text.replace(row, replacement))
-            self.verify("beta", "v1.7.0-beta", False)
+            self.verify("beta", "v1.7.1-beta", False)
 
 
 if __name__ == "__main__":
