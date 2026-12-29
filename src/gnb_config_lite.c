@@ -124,6 +124,10 @@ static void setup_node_address(gnb_core_t *gnb_core, char *node_address_string) 
         if ( NULL==node ) {
             continue;
         }
+        /* The STATIC status bits alias PONG and expire. Keep the configured
+         * endpoint's eligibility for heartbeats independent of liveness. */
+        if (address_st.port != 0)
+            node->type |= GNB_NODE_TYPE_STATIC_ADDR;
         static_address_list = (gnb_address_list_t *)&node->static_address_block;
         dynamic_address_list = (gnb_address_list_t *)&node->dynamic_address_block;
         resolv_address_list = (gnb_address_list_t *)&node->resolv_address_block;

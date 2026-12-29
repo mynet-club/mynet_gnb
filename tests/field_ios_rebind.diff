@@ -1,0 +1,31 @@
+@@ -13,0 +14 @@
++cp "$root/../../../tests/field_ios_rebind.c" "$root/../../../tests/field_interfaces.swift" Tests/
+@@ -57,0 +59 @@
++int runRebind(const char *dir, int (*change)(int));
+@@ -65,0 +68,12 @@
++    func testNativeRebind() throws {
++        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        defer { try? FileManager.default.removeItem(at: dir) }
++        XCTAssertEqual(runRebind(dir.path, nil), 0)
++    }
++    func testInterfaces() throws {
++        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        defer { try? FileManager.default.removeItem(at: dir) }
++        checkInterfaces(dir.path)
++    }
+@@ -108 +122 @@
+-        PRODUCT_BUNDLE_IDENTIFIER: club.mynet.roamdebug.xctrunner
++        PRODUCT_BUNDLE_IDENTIFIER: club.mynet.fieldtest1701
+@@ -119 +133 @@
+-        PRODUCT_BUNDLE_IDENTIFIER: club.mynet.roamdebug.tests
++        PRODUCT_BUNDLE_IDENTIFIER: club.mynet.fieldtest1701.tests
+@@ -138,0 +153,4 @@
++    case "${4:-testNativeRebind}" in
++        testNativeRebind|testInterfaces) ;;
++        *) exit 2 ;;
++    esac
+@@ -140 +158 @@
+-        -only-testing:OfflineTests/Offline test
++        -collect-test-diagnostics never -only-testing:OfflineTests/Offline/"${4:-testNativeRebind}" test

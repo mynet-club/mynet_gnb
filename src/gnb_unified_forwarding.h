@@ -57,6 +57,7 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
 #define UNIFIED_FORWARDING_TO_INET  1  /* 本节点为中继，已转发给目的节点，流程结束 */
 
 /* 为目的节点挑选或刷新一个未过期的统一转发中继节点 ID */
+void gnb_uf_refresh_candidate(gnb_node_t *dst, uint64_t id, uint64_t now);
 void gnb_setup_unified_forwarding_nodeid(gnb_core_t *gnb_core, gnb_node_t *dst_node);
 
 /* INET 侧单路径统一转发收包处理（核验来源节点已认证 IP 后中继转发，或目的为本机时更新回程中继并剥离 foot） */
