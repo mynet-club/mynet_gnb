@@ -2,7 +2,7 @@
 
 ## 1.7.0-beta 受管开发线
 
-本地开发使用 `mynet_gnb_integration` 的 `beta/1.7.0`。受管 Beta 保留 Probe。Stable 仅保留 1.6.9 系列历史回滚，已取消 Dev 过渡例外。等作者发布 1.7.0 后合入并重新验收，稳定后冻结正式版，再开下一轮 Beta。产品版本、上游版本、协议版本、设备允许的候选集合和本地源码锁分别记录。内部候选不代表生产发布。
+跨平台开发合并在 Git `main` 验证，详见 [发行矩阵](../RELEASE-MATRIX.md)。受管 Beta 使用 `mynet_gnb_integration` 的 `beta/1.7.0`。受管 Beta 保留 Probe。Stable 仅保留 1.6.9 系列历史回滚，已取消 Dev 过渡例外。等作者发布 1.7.0 后合入并重新验收，稳定后冻结正式版，再开下一轮 Beta。产品版本、上游版本、协议版本、设备允许的候选集合和本地源码锁分别记录。内部候选不代表生产发布。
 
 工具的维护位置是 `skills/gnb-manager`，仓库脚本仅作入口。只读报告不决定发布资格，不自动写锁。对目标工作树指定 `--channel beta` 只查 beta 行；`--channel stable` 优先查 stable，旧表未定义 stable 才读取 main。目标行损坏时禁止回退。默认 dev 沿用 main 概览。
 

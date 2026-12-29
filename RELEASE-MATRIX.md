@@ -1,6 +1,8 @@
 # GNB release matrix
 
-> 当前唯一开发线为 `beta/1.7.0`，工作树 `mynet_gnb_integration`。受管产品版本 `1.7.0-beta`，源码版本及协议为 `1.7.0`。必须包含 Probe 和 Proxy。旧 1.7.0.1 候选已归档，main 仅作历史回滚。作者发布 1.7.0 后合入正式源码，重新构建、验收并冻结 1.7.0 Stable，之后才开 1.7.1-beta。见[维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。
+> 本地 Git `main` 已集成 12 月 29 日 Frame、启动失败修复及 Beta 的 Probe、Proxy 和 OpenWrt 支持。源码版本为 `1.7.0.1-beta`，协议为 `1.7.0`。该提交只用于开发验证。旧的已撤回候选仍保留在归档中。
+>
+> 发行取 `packages/RELEASE-SOURCES` 和产品发行锁指定的提交。受管 Beta 仍为 `1.7.0-beta`，开发工作树为 `mynet_gnb_integration`。发行表中的 `main` 行保留历史回滚来源，不能用当前 Git HEAD 替代。见[维护规划](../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。
 
 ```sh
 sh scripts/release-sources.sh verify beta v1.7.0-beta
