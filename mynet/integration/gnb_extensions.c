@@ -21,6 +21,11 @@ int gnb_proxy_enabled(void) { return 0; }
 int gnb_proxy_is_client(void) { return 0; }
 int gnb_proxy_ingress_open(void) { return 0; }
 int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]) { (void)ids; return 0; }
+gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *core, uint32_t src, uint32_t dst,
+                               uint16_t sport, uint16_t dport, uint32_t sequence) {
+    (void)core; (void)src; (void)dst; (void)sport; (void)dport; (void)sequence;
+    return NULL;
+}
 gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *core, uint32_t src, uint32_t dst,
                                 uint8_t proto, uint16_t sport, uint16_t dport,
                                 uint16_t id, int fragment) {
