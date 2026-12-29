@@ -63,6 +63,9 @@ void gnb_setup_unified_forwarding_nodeid(gnb_core_t *gnb_core, gnb_node_t *dst_n
     }
 }
 
+/* Only a missing relay permits SUPER to send the original packet directly. */
+enum { UF_NO_RELAY = -2 };
+
 int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     gnb_node_t *dst_node;
     gnb_payload16_t *payload;
@@ -79,12 +82,12 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     gnb_setup_unified_forwarding_nodeid(gnb_core, dst_node);
     if ( 0 == dst_node->unified_forwarding_nodeid ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "unified forwarding from tun dst=%llu nodeid not found!\n", dst_node->uuid64);
-        return -1;
+        return UF_NO_RELAY;
     }
     unified_forwarding_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, dst_node->unified_forwarding_nodeid);
     if ( NULL == unified_forwarding_node ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "Unified Forwarding from tun fwd %llu not found dst=%llu\n", dst_node->unified_forwarding_nodeid, dst_node->uuid64);
-        return -2;
+        return UF_NO_RELAY;
     }
 
     /* 设计定论（源头 128 字节安全余量）：
@@ -103,7 +106,9 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     dst_node->unified_forwarding_send_seq++;
     unified_forwarding_frame_foot->unified_forwarding_seq = gnb_htonll(dst_node->unified_forwarding_send_seq);
 
-    if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
+    if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) {
+        return -1; /* Do not resend a frame with a relay footer directly. */
+    }
     /* 注意：发包时不刷新 unified_forwarding_node_ts_sec，否则持续发包会无限续期 15 秒缓存、阻断失效中继切换 */
 
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding from tun %llu=>%llu=>%llu seq=%llu *>>\n",
@@ -114,7 +119,8 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
 int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     int ret;
     int i;
-    int c = 0;
+    int attempts = 0;
+    int accepted = 0;
     gnb_node_t *dst_node;
     gnb_payload16_t *payload;
     uint16_t in_payload_size;
@@ -130,10 +136,8 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
     if ( GNB_UNIFIED_FORWARDING_HYPER != gnb_core->conf->unified_forwarding ) {
         if ( IPPROTO_TCP != pf_ctx->ipproto ) {
             ret = gnb_unified_forwarding_tun(gnb_core, pf_ctx);
-            if ( 1 != ret ) {
-                gnb_p2p_forward_payload_to_node(gnb_core, dst_node, pf_ctx->fwd_payload);
-            }
-            return ret;
+            if (ret != UF_NO_RELAY) return ret;
+            return gnb_p2p_forward_payload_to_node(gnb_core, dst_node, pf_ctx->fwd_payload) == 0 ? 1 : -1;
         }
     }
 
@@ -156,7 +160,7 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
     unified_forwarding_frame_foot->unified_forwarding_seq = gnb_htonll(dst_node->unified_forwarding_send_seq);
 
     /* 先直发到目的节点，再并发转发给最多 5 个未过期候选中继 */
-    gnb_p2p_forward_payload_to_node(gnb_core, dst_node, payload);
+    accepted = gnb_p2p_forward_payload_to_node(gnb_core, dst_node, payload) == 0;
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding with Multi-Path to tun local %llu=>%llu seq=%llu *>>\n",
              gnb_core->local_node->uuid64, dst_node->uuid64, (gnb_uint64_t)dst_node->unified_forwarding_send_seq);
 
@@ -173,16 +177,16 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
             continue;
         }
         unified_forwarding_frame_foot->unified_forwarding_nodeid = gnb_htonll(relay_nodeid);
-        if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
+        if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) == 0) accepted++;
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding with Multi-Path to tun %llu=>%llu=>%llu seq=%llu *>>\n",
                  gnb_core->local_node->uuid64, dst_node->uuid64, relay_nodeid, (gnb_uint64_t)dst_node->unified_forwarding_send_seq);
-        c++;
+        attempts++;
         /* 最多转发 5 个中继节点 */
-        if ( c >= 5 ) {
+        if ( attempts >= 5 ) {
             break;
         }
     }
-    return c;
+    return accepted;
 }
 
 int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source_node_addr) {

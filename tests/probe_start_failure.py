@@ -1,11 +1,12 @@
 """Linux only. Run in a disposable network namespace with lo up."""
 import signal
+import socket
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from probe_linux import setup
+from probe_linux import setup, start
 
 
 def check(restart):
@@ -38,6 +39,30 @@ def check(restart):
                 proc.wait()
 
 
+def check_socket_transfer():
+    """Change the index port so a pre-restart packet cannot satisfy the test."""
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as index:
+        root = Path(tmp)
+        setup(root, 35000, False, 1)
+        index.settimeout(15)
+        index.bind(('127.0.0.1', 35001))
+        proc = start(root, 2, None)
+        try:
+            assert index.recvfrom(4096)[1][1] == 35002
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as replacement:
+                replacement.bind(('127.0.0.1', 35003))
+                replacement.settimeout(15)
+                (root / '2/address.conf').write_text('i|1|127.0.0.1|35003\n')
+                proc.send_signal(signal.SIGHUP)
+                assert replacement.recvfrom(4096)[1][1] == 35002
+                assert proc.poll() is None
+            print('PASS hot restart keeps the bound UDP socket for the new core')
+        finally:
+            proc.kill()
+            proc.wait()
+
+
 if __name__ == '__main__':
     check(False)
     check(True)
+    check_socket_transfer()

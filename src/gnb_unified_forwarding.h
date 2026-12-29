@@ -37,7 +37,7 @@ typedef struct _gnb_sockaddress_t gnb_sockaddress_t;
 
 /*
  * TUN 侧单路径统一转发：选定一个中继节点，追加 foot 后发出。
- * 返回值：> 0（1）表示转发成功；< 0（-1/-2）表示未找到可用中继节点。
+ * 返回 1 表示本机接受发送，-2 表示无可用中继，-1 表示策略阻断或发送失败。
  */
 int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx);
 
@@ -45,8 +45,8 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx);
  * TUN 侧多路径统一转发（SUPER / HYPER 模式）：
  * - SUPER 模式下非 TCP 流量降级为单路径转发；
  * - 其余流量先直连目的节点，再并发转发至最多 5 个未过期中继节点。
- * 返回值：> 0 表示成功转发的中继节点个数（1..5，或降级单路径返回 1）；
- *         <= 0 表示未成功通过任何中继节点转发（0 或负数错误码）。
+ * 返回本机接受的 UDP 数据报数（含直发，最多 6），非正值表示没有成功发送。
+ * 本地发送结果不代表远端可达，不能用于刷新链路状态。
  */
 int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx);
 

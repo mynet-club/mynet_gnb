@@ -28,7 +28,24 @@ for mode in host iphoneos iphonesimulator; do
     grep -q ' T _gnb_extensions_attach$' "$work/symbols"
     if grep -q '_gnb_tun_drv_darwin$' "$work/symbols"; then exit 1; fi
     clang "${target[@]}" -I"$ios/native" tests/test_ios_host.c -Wl,-force_load,"$lib" -o "$work/$mode"
-    if [ "$mode" = host ]; then "$work/host"; fi
+    if [ "$mode" = host ]; then
+        make -f Makefile.Darwin gnb_crypto
+        PYTHONPATH=tests python3 -B - "$sandbox/nodes" <<'PYTEST'
+from pathlib import Path
+import socket, sys
+from probe_linux import setup
+root = Path(sys.argv[1])
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("0.0.0.0", 0))
+    port = sock.getsockname()[1]
+setup(root, port - 2, False, 1)
+(root / "port").write_text(str(port))
+conf = root / "2" / "node.conf"
+conf.write_text(conf.read_text().replace("set-tun off", "set-tun on"))
+PYTEST
+        "$work/host" "$sandbox/nodes/2" "$(cat "$sandbox/nodes/port")"
+        echo "PASS iOS TUN failure before worker startup and repeated start"
+    fi
     echo "PASS iOS bridge link $mode"
 done
 clang "${flags[@]}" "$ios/tests/tun_dns.c" -o "$work/dns"

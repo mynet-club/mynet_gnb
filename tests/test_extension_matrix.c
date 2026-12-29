@@ -8,6 +8,9 @@
 #include "gnb_extensions.h"
 #include "gnb_proxy.h"
 #include "gnb_utc.h"
+#ifndef GNB_NO_UTC
+#include "gnb_utc_service.h"
+#endif
 
 int main(void) {
     static gnb_core_t core;
@@ -132,7 +135,17 @@ int main(void) {
     assert(!gnb_extensions_restore_path(&core, candidate.uuid64));
 #endif
     gnb_extensions_tick(&core);
+#ifndef GNB_NO_UTC
+    /* Simulate a previously managed service losing its files at restart. */
+    core.utc_service->managed = 1;
+    gnb_extensions_detach(&core, 1);
+    assert(!core.utc_policy && !core.utc_service);
+    assert(!gnb_extensions_allow_public_index());
+    assert(gnb_extensions_attach(&core, &conf) < 0);
+    assert(!core.utc_policy && !core.utc_service);
+#else
     gnb_extensions_detach(&core, 0);
+#endif
     gnb_heap_release(core.heap);
 #ifdef GNB_NO_UTC
     const char *markers[] = {"utc.conf", "utc.managed", "utc.state.0", "utc.state.1", "utc.state.2"};

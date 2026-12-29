@@ -465,9 +465,28 @@ static void release_worker(gnb_worker_t *worker) {
 #endif
 }
 
+static void close_udp_sockets(int *sockets, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (sockets[i] < 0) continue;
+#ifdef _WIN32
+        closesocket(sockets[i]);
+#else
+        close(sockets[i]);
+#endif
+        sockets[i] = -1;
+    }
+}
+
+static void close_core_udp(gnb_core_t *core) {
+    close_udp_sockets(core->udp_ipv6_sockets, GNB_MAX_UDP6_SOCKET_NUM);
+    close_udp_sockets(core->udp_ipv4_sockets, GNB_MAX_UDP4_SOCKET_NUM);
+}
+
 void gnb_core_release(gnb_core_t *gnb_core) {
     int i;
     gnb_heap_t *heap = gnb_core->heap;
+    /* Creation binds UDP before UTC/TUN startup. Failed starts skip stop(). */
+    close_core_udp(gnb_core);
     release_worker(gnb_core->primary_worker);
     if ( gnb_core->conf->public_index_service ) {
         goto PUBLIC_INDEX_RELEASE;
@@ -610,41 +629,9 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 	}
 #endif
 
-	if ( GNB_CORE_FLAG_RESTART == gnb_core->ctl_block->core_zone->gnb_core_flag ) {
-		goto finish;
-	}
-	
-#ifdef __UNIX_LIKE_OS__
-	for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-		if ( gnb_core->udp_ipv6_sockets[i] >= 0 ) {
-			close(gnb_core->udp_ipv6_sockets[i]);
-			gnb_core->udp_ipv6_sockets[i] = -1;
-		}
-	}
-	for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-		if ( gnb_core->udp_ipv4_sockets[i] >= 0 ) {
-			close(gnb_core->udp_ipv4_sockets[i]);
-			gnb_core->udp_ipv4_sockets[i] = -1;
-		}
-	}
-#endif
-	
-#ifdef _WIN32
-	for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-		if ( gnb_core->udp_ipv6_sockets[i] >= 0 ) {
-			closesocket(gnb_core->udp_ipv6_sockets[i]);
-			gnb_core->udp_ipv6_sockets[i] = -1;
-		}
-	}
-	for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-		if ( gnb_core->udp_ipv4_sockets[i] >= 0 ) {
-			closesocket(gnb_core->udp_ipv4_sockets[i]);
-			gnb_core->udp_ipv4_sockets[i] = -1;
-		}
-	}
-#endif
-
-finish:
+    if (GNB_CORE_FLAG_RESTART != gnb_core->ctl_block->core_zone->gnb_core_flag) {
+        close_core_udp(gnb_core);
+    }
 	GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE,"gnb_core_stop Finish!!\n");
 }
 
@@ -668,6 +655,7 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
     }
     for ( i = 0; i < socket_num; i++ ) {
         gnb_core_new->udp_ipv6_sockets[i] = gnb_core->udp_ipv6_sockets[i];
+        gnb_core->udp_ipv6_sockets[i] = -1; /* ownership moved to the new core */
         gnb_core_new->conf->udp6_ports[i] = gnb_core->conf->udp6_ports[i];
     }
     for ( i = socket_num; i < gnb_core->conf->udp6_socket_num; i++ ) {
@@ -700,6 +688,7 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
     }
     for ( i = 0; i < socket_num; i++ ) {
         gnb_core_new->udp_ipv4_sockets[i] = gnb_core->udp_ipv4_sockets[i];
+        gnb_core->udp_ipv4_sockets[i] = -1; /* ownership moved to the new core */
         gnb_core_new->conf->udp4_ports[i] = gnb_core->conf->udp4_ports[i];
         gnb_core_new->conf->udp4_ext_ports[i] = gnb_core->conf->udp4_ext_ports[i];
     }

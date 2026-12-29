@@ -387,13 +387,13 @@ int gnb_node_match_verified_ip(gnb_node_t *node, gnb_sockaddress_t *source_node_
     return 0;
 }
 
-void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_payload16_t *payload) {
+static int send_to_address_result(gnb_core_t *gnb_core, gnb_address_t *address, gnb_payload16_t *payload) {
     struct sockaddr_in  in;
     struct sockaddr_in6 in6;
     uint8_t socket_idx;
 
     if ( NULL == address || 0 == address->port ) {
-        return;
+        return -1;
     }
     /* 使用 address->socket_idx 从对应套接字发出（支持多套接字 DETECT 'e' 原路回复）；
      * 同时校验协议族启用标志与套接字数量，越界时回退到 0 号套接字。 */
@@ -401,7 +401,7 @@ void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_paylo
 
     if ( AF_INET6 == address->type ) {
         if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) || 0 == gnb_core->conf->udp6_socket_num ) {
-            return;
+            return -1;
         }
         if ( socket_idx >= gnb_core->conf->udp6_socket_num ) {
             socket_idx = 0;
@@ -410,11 +410,11 @@ void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_paylo
         in6.sin6_family = AF_INET6;
         in6.sin6_port = address->port;
         memcpy(&in6.sin6_addr, address->address.addr6, 16);
-        sendto(gnb_core->udp_ipv6_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6));
+        return sendto(gnb_core->udp_ipv6_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6)) == (int)GNB_PAYLOAD16_FRAME_SIZE(payload) ? 0 : -1;
     }
     if ( AF_INET == address->type ) {
         if ( !(gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) || 0 == gnb_core->conf->udp4_socket_num ) {
-            return;
+            return -1;
         }
         if ( socket_idx >= gnb_core->conf->udp4_socket_num ) {
             socket_idx = 0;
@@ -423,8 +423,13 @@ void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_paylo
         in.sin_family = AF_INET;
         in.sin_port = address->port;
         memcpy(&in.sin_addr, address->address.addr4, 4);
-        sendto(gnb_core->udp_ipv4_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
+        return sendto(gnb_core->udp_ipv4_sockets[socket_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in)) == (int)GNB_PAYLOAD16_FRAME_SIZE(payload) ? 0 : -1;
     }
+    return -1;
+}
+
+void gnb_send_to_address(gnb_core_t *gnb_core, gnb_address_t *address, gnb_payload16_t *payload) {
+    (void)send_to_address_result(gnb_core, address, payload);
 }
 
 void gnb_send_udata_to_address(gnb_core_t *gnb_core, gnb_address_t *address, void *udata, size_t udata_size) {
@@ -765,18 +770,14 @@ int gnb_send_to_node(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *pa
     return rc;
 }
 
-/*
- * 设计定论（UDP 发后即忘语义）：
- * UDP sendto() 成功与否仅反映本机内核发包队列状态，无法判断远端是否可达；
- * 本函数与调用方有意不依据 sendto() 返回值做重路由或回退分支判断，连通性统一由控制面 PING/PONG 维护。
- */
+/* Zero means local UDP acceptance only. PONG still determines reachability. */
 static int gnb_p2p_forward_payload_to_node_locked(gnb_core_t *gnb_core, gnb_node_t *node, gnb_payload16_t *payload){
-    if (gnb_utc_send(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload))) return 0;
+    int handled = gnb_utc_send_result(gnb_core, node->uuid64, payload, GNB_PAYLOAD16_FRAME_SIZE(payload));
+    if (handled) return handled > 0 ? 0 : -1;
     gnb_address_list_t *static_address_list;
     if ( node->type & GNB_NODE_TYPE_STATIC_FWD ) {
         static_address_list  = (gnb_address_list_t *)&node->static_address_block;
-        gnb_send_to_address(gnb_core, &static_address_list->array[0], payload);
-        goto finish;
+        return send_to_address_result(gnb_core, &static_address_list->array[0], payload);
     }
     // gnb_core->conf->udp_socket_type 默认是 GNB_ADDR_TYPE_IPV4 | GNB_ADDR_TYPE_IPV6;
     if ( GNB_ADDR_TYPE_IPV4 == gnb_core->conf->udp_socket_type ) {
@@ -804,8 +805,7 @@ send_by_ipv6:
          && gnb_core->conf->udp6_socket_num > 0
          && node->socket6_idx < gnb_core->conf->udp6_socket_num
          && memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) ) {
-        sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6));
-        goto finish;
+        return sendto(gnb_core->udp_ipv6_sockets[node->socket6_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr6, sizeof(struct sockaddr_in6)) == (int)GNB_PAYLOAD16_FRAME_SIZE(payload) ? 0 : -1;
     }
 
 send_by_ipv4:
@@ -814,10 +814,9 @@ send_by_ipv4:
          && gnb_core->conf->udp4_socket_num > 0
          && node->socket4_idx < gnb_core->conf->udp4_socket_num
          && 0 != node->udp_sockaddr4.sin_port ) {
-        sendto(gnb_core->udp_ipv4_sockets[node->socket4_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in));
+        return sendto(gnb_core->udp_ipv4_sockets[node->socket4_idx], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&node->udp_sockaddr4, sizeof(struct sockaddr_in)) == (int)GNB_PAYLOAD16_FRAME_SIZE(payload) ? 0 : -1;
     }
-finish:
-    return 0;
+    return -1;
 }
 
 /* Check both the original destination and the actual next hop in the same

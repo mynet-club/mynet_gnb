@@ -368,24 +368,24 @@ static int count_rx(gnb_core_t *core, uint64_t peer, uint64_t size,
     pthread_mutex_unlock(&core->utc_policy->lock);
     return accepted;
 }
-int gnb_utc_send(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
+int gnb_utc_send_result(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
     gnb_utc_endpoint_t endpoint;
     gnb_utc_action_t action;
     uint64_t tick;
     int fd;
     ssize_t sent = -1;
-    if (!core || !peer || !bytes || !size) return 1;
+    if (!core || !peer || !bytes || !size) return -1;
     if (!core->utc_policy) return 0;
 #ifdef _WIN32
     tick = GetTickCount64() / 1000;
 #else
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 1;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return -1;
     tick = (uint64_t)ts.tv_sec;
 #endif
     action = gnb_utc_route(core->utc_policy, peer, (uint64_t)time(NULL), tick, &endpoint);
     if (action == GNB_UTC_NATIVE) return 0;
-    if (action == GNB_UTC_BLOCK || !core->conf) { count_tx(core, peer, size, 1, 0); return 1; }
+    if (action == GNB_UTC_BLOCK || !core->conf) { count_tx(core, peer, size, 1, 0); return -1; }
     /* Select by export family, never by a learned peer socket index. A failed
      * send is handled: callers must not fall back to a direct candidate. */
     if (endpoint.family == 4 && (core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4)
@@ -407,7 +407,11 @@ int gnb_utc_send(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size
         sent = sendto(fd, bytes, size, 0, (struct sockaddr *)&address, sizeof(address));
     }
     count_tx(core, peer, size, 0, sent != (ssize_t)size);
-    return 1;
+    return sent == (ssize_t)size ? 1 : -1;
+}
+
+int gnb_utc_send(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
+    return gnb_utc_send_result(core, peer, bytes, size) != 0;
 }
 
 int gnb_utc_receive(gnb_core_t *core, uint64_t peer,
