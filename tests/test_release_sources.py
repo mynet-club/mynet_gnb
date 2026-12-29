@@ -1,4 +1,4 @@
-"""Read-only checks for the internal 1.7.0-beta-rc.1 candidate. Negative cases use private copies."""
+"""Read-only checks for the public beta 1.7.0-beta-rc.1 candidate. Negative cases use private copies."""
 import os
 from pathlib import Path
 import shutil
@@ -43,7 +43,7 @@ class SourceContract(unittest.TestCase):
         text = self.lock.read_text()
         row = next(line for line in text.splitlines() if line.startswith("beta|"))
         for column, invalid in ((1, "zip-sha256:" + "0"*64), (3, "a2a4abd06ffd749605dadf396312fc35970de7ce"),
-                                (5, "1.7.0.1"), (6, "absent"), (7, "production"), (8, "initial-1.7.0")):
+                                (5, "1.7.0.1"), (6, "absent"), (7, "production"), (7, "internal"), (7, "stable"), (8, "initial-1.7.0")):
             with self.subTest(column=column):
                 fields = row.split("|")
                 fields[column] = invalid

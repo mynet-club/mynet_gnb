@@ -93,8 +93,8 @@ verify() {
                 die "managed binary version or protocol mismatch" ;;
         *) die "unsupported source channel $ch" ;;
     esac
-    [ "$scope" = internal ] && [ "$(require "$ch" patch_package)" = integrated ] &&
-    [ "$(require "$ch" features_mark)" = present ] || die "managed candidates must be internal and integrated"
+    [ "$scope" = public-beta ] && [ "$source" = c11b574c173a075c2ac7828d0e30724f925dfc0d ] && [ "$(require "$ch" patch_package)" = integrated ] &&
+    [ "$(require "$ch" features_mark)" = present ] || die "managed candidates must be pinned public beta and integrated"
     digest=$(git -C "$ROOT" show -s --format=%B "$original" | sed -n 's/^ZIP-SHA256: //p')
     [ "${#digest}" -eq 64 ] && [ "$identity" = "zip-sha256:$digest" ] ||
         die "Dev snapshot does not match the imported ZIP"

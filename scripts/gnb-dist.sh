@@ -93,7 +93,7 @@ SRC_VERSION="$(rs_require src_version)"
 FEATURES_MARK="$(rs_require features_mark)"
 PUBLISH="$(rs_require publish)"
 case "$FEATURES_MARK" in present|absent) : ;; *) die "features_mark 只支持 present / absent，得到 '$FEATURES_MARK'" ;; esac
-case "$PUBLISH" in production|internal) : ;; *) die "publish 只支持 production / internal，得到 '$PUBLISH'" ;; esac
+case "$PUBLISH" in production|public-beta|internal) : ;; *) die "publish 只支持 production / public-beta / internal，得到 '$PUBLISH'" ;; esac
 
 # ── 2. 平台 → Makefile（仓库根即上游根布局） ─────────────────────
 UNAME="$(uname -s)"
@@ -128,7 +128,7 @@ fi
 sh "$RS_SH" verify "$CHANNEL" "$TAG"
 case "$AUTHOR_IDENTITY" in
     opengnb/opengnb@*) : ;;
-    zip-sha256:*) if [ "$CHANNEL" = beta ] && [ "$PUBLISH" = internal ]; then
+    zip-sha256:*) if [ "$CHANNEL" = beta ] && [ "$PUBLISH" = public-beta ]; then
         [ "$TAG" = "v$SRC_VERSION" ] || die "beta tag must be v$SRC_VERSION"
     else
         case "$TAG" in *-dev*) : ;; *) TAG="$TAG-dev" ;; esac
