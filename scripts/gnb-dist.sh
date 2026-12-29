@@ -3,7 +3,7 @@
 #
 #   sh scripts/gnb-dist.sh --channel beta --os darwin --arch arm64
 #                          [--make make] [--make-var K=V] [--target install]
-#                          [--strip-cmd strip] [--tag v1.7.1-beta]
+#                          [--strip-cmd strip] [--tag v1.7.0-beta-rc.1]
 #                          [--out DIR] [--dist-dir DIR] [--archive] [--keep]
 #
 # 职责边界（docs/gnb-maintenance-plan.md「开发与发行的职责边界」、§8C）：
