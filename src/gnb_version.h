@@ -18,7 +18,7 @@
 #ifndef GNB_VERSION_H
 #define GNB_VERSION_H
 
-#define GNB_VERSION_STRING    "GNB version 1.7.0.1-beta  protocol version 1.7.0"
+#define GNB_VERSION_STRING    "GNB version 1.7.0.2-beta  protocol version 1.7.0"
 #define GNB_COPYRIGHT_STRING  "Copyright (C) 2019 gnbdev<gnbdev@qq.com>"
 #define GNB_URL_STRING        "https://github.com/opengnb/opengnb"
 
