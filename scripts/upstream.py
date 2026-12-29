@@ -99,6 +99,11 @@ def import_zip():
         finally:
             git("worktree", "remove", "--force", str(work))
     msg = f"import: OpenGNB dev {path.name!r}\n\nZIP-SHA256: {digest.hexdigest()}"
+    if digest.hexdigest() == "55985be7c4a3a075ba85310ae5c45e4abc25937e897d52d4f554f23d942af808":
+        msg += ("\nOriginal-ZIP: gnb.2026.12.25(1).zip"
+                "\nOriginal-SHA256: baee83cfa56f2fc00c21d2d766541755f09592d2d9562b6e26dae5f7e125e4f0"
+                "\nInherited: 21 non-core files including LICENSE from 4948ca6060e078df31c3a5316e453072d0514196"
+                "\nExcluded: conf/, xcuserdata/, macOS metadata")
     new = git("commit-tree", tree, "-p", old, "-m", msg)
     git("update-ref", "-m", "import OpenGNB ZIP", VENDOR, new, old)
     print("vendor/dev", new, git("diff", "--shortstat", old, new))
