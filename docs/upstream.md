@@ -94,3 +94,21 @@ git cherry-pick -x "$fix"
 Proxy 修复先跑 `make -C tests check-proxy`，再跑 `make -C tests check-extension-matrix` 和 `make upstream-verify`。宿主复验见 [平台与宿主复验](extension-boundaries.md#平台与宿主复验)。工作树干净且回归通过后，在临时分支记录 `tip=$(git rev-parse HEAD)`，执行 `git switch "$dev" && git merge --ff-only "$tip"`。无法快进时重新核对集成基线。
 
 首次记录：以 ae3b269 为基线摘取 2949608，得到 f22832c。冲突仅涉及 tests/Makefile 的测试清单及构建规则。Proxy 实现和多出口测试与来源提交一致。GCC 对原有组名拷贝的截断警告仅在多出口测试的产品对象上保留为警告，测试本身仍启用 -Werror。
+
+### 2026-12-29 Frame 增量验收
+
+在独立工作树 `integration/opengnb-19201a4c2879` 完成。上一版 Frame 为 `cf0b87e`，作者线从 `db5c54b` 到 `19201a4`。原包 SHA-256 为 `0b497baecdfd7656afeefa5dc2b5ff65a04e6f4bf51d15ec6a981b8b28c510f6`。沿用前次来源处理方式，过滤 conf、Xcode 个人状态与 macOS 元数据，继承 19 个非核心文件。原包和整理包摘要见作者线提交。无需从 Beta 工作区复制文件。
+
+- `88eb3e9` 保留双亲。README 保留本方构建说明，ctl 保留接收时间字段，节点发送保留 UTC 锁和出口判断，队列沿用 640 B。热重启仅在允许恢复路径时继承接收时间与延迟。
+- `12c86e8` 从 cf0b87e 至 6e119c2 的已提交历史移植 Probe、双索引、DETECT 兼容及对应测试，满足当前移动共享代码的接口要求。未引入发行锁或未提交开发。
+- `9990ae5` 统一桌面冷启动和热重启 TUN 打开失败的清理，更新宿主测试，增加 IPv6-only、候选过期、混组与启动失败用例。
+
+已通过 macOS 的 `make upstream-verify`、`make -C tests check-forwarding check-proxy`、`make -C tests check-extension-matrix`（八组合）和 Darwin 构建。编译机完成 Linux、MinGW x86_64、OpenWrt 24.10.8 ARM64 构建，Android NDK 27.2 的八组 JNI arm64 和 16 KB 对齐检查通过。iOS 测试使用真实 native 桥和模拟 Go 入口。独立桥默认不链接嵌入式 UTC，另以 `MYNET_EMBED_UTCD=1 MYNET_UTC_ROOT=<含两个目标库的目录> make -C tests check-ios-host` 验证嵌入版。host、iphoneos、iphonesimulator 链接与宿主用例均通过。
+
+Linux 隔离网络中每个用例单独运行，工作目录含 gnb 和 gnb_crypto。用 `unshare -n sh -c 'ip link set lo up && python3 tests/probe_mixed.py ../old/gnb'` 比较旧 Frame 与新 Frame。普通、安全索引分别由新旧节点承担，四组均捕获两端互发的 PONG。其余通过的用例为 probe_start_failure.py（两次均退出 1 且无残留 PID）、probe_dual.py、probe_pool.py pool/revoked、probe_stagger.py stagger/expired、probe_linux.py 75。40 秒初测未覆盖 60 秒 POST 周期，75 秒复测每组一次 POST 和一次 PING。未做长稳或流量降幅结论。
+
+边界与后续核对：
+
+- 混组只验证控制报文，未验真实 TUN 业务、真机网络切换或升级。当前外部 Android JNI、iOS bridge 仍忽略 gnb_core_start 返回值，宿主升级时须核对启动失败处理。
+- 旧五项转发报告中，回归验证了 IPv6-only 不走 IPv4、连续发送不刷新中继时间。接收窗口使用 sync_node 周期淘汰，未跑长时回拨。多路径返回中继计数，SUPER 非 TCP 直发回退仍返回原选路值，不能据此判断 UDP 投递成功。未改变作者发送语义。
+- 无新业务入口、AI 工具或授权变动。未推进 Beta、Stable 或产品锁。撤回本次试验可直接使用原 Frame 工作树。

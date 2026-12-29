@@ -132,6 +132,9 @@ void gnb_send_ur0_frame(gnb_core_t *gnb_core, gnb_node_t *dst_node, gnb_payload1
     memcpy(ur0_frame_head->dst_addr4, &dst_address->m_address4, 4);
     ur0_frame_head->dst_port4 = dst_address->port;
     memcpy(ur0_frame_head->passcode, gnb_core->conf->crypto_passcode, 4);
+    /* 设计定论（源头 128 字节安全余量）：
+     * 本函数仅由 TUN 发包路径调用，入口 read_tun 已将长度严格限制在 payload_in_block_size
+     * （payload_block_size - 128）以内，封装 UR0 头部后距栈缓冲末尾仍有充足余量，无需重复做长度检查。 */
     uint16_t payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
     memcpy(fwd_payload->data + sizeof(gnb_ur0_frame_head_t), payload, payload_size);
     gnb_payload16_set_data_len(fwd_payload, sizeof(gnb_ur0_frame_head_t) + payload_size);

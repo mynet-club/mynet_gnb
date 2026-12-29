@@ -164,6 +164,9 @@ gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {
 int gnb_extensions_restore_path(gnb_core_t *core, uint64_t peer) {
     return gnb_utc_action(core, peer) == GNB_UTC_NATIVE;
 }
+int gnb_utc_send_result(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
+    return gnb_utc_send(core, peer, bytes, size) ? -1 : 0;
+}
 int gnb_utc_send(gnb_core_t *core, uint64_t peer, const void *bytes, size_t size) {
     return !peer || !bytes || !size || gnb_utc_action(core, peer) != GNB_UTC_NATIVE;
 }

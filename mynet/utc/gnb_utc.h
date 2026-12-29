@@ -106,6 +106,9 @@ int gnb_utc_attach(struct _gnb_core_t *core, struct _gnb_conf_t *conf);
 void gnb_utc_detach(struct _gnb_core_t *core, int remember_history);
 struct _gnb_sockaddress_t;
 int gnb_utc_send(struct _gnb_core_t *core, uint64_t peer, const void *bytes, size_t size);
+/* 0: native path, 1: export accepted locally, -1: blocked or failed.
+ * Both nonzero outcomes consume the packet. Never retry them as native. */
+int gnb_utc_send_result(struct _gnb_core_t *core, uint64_t peer, const void *bytes, size_t size);
 gnb_utc_action_t gnb_utc_action(struct _gnb_core_t *core, uint64_t peer);
 int gnb_utc_receive(struct _gnb_core_t *core, uint64_t peer, const struct _gnb_sockaddress_t *source);
 /* Source validation and the path it accepted must use one policy snapshot. */

@@ -142,7 +142,9 @@ static void setup_log_ctx(gnb_log_ctx_t *log_ctx, char *log_udp_sockaddress4_str
 
     if ( '\0' != log_udp_sockaddress4_string[0] ) {
         rc = gnb_log_udp_set_addr4_string(log_ctx, log_udp_sockaddress4_string);
-        log_ctx->output_type |= GNB_LOG_OUTPUT_UDP;
+        if ( 0 == rc ) {
+            log_ctx->output_type |= GNB_LOG_OUTPUT_UDP;
+        }
     }
     return;
 }
@@ -191,7 +193,6 @@ int main (int argc,char *argv[]) {
       { "if-up",                  no_argument,  0, OPT_IF_UP },
       { "if-down",                no_argument,  0, OPT_IF_DOWN },
       { "if-loop",                no_argument,  0, OPT_IF_LOOP },
-      { "log-udp6",               optional_argument,  &flag, LOG_UDP6 },
       { "log-udp4",               optional_argument,  &flag, LOG_UDP4 },
       { "log-udp-type",           required_argument,  0,     LOG_UDP_TYPE },
       { "help",                   no_argument, 0, 'h' },

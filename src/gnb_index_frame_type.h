@@ -148,6 +148,10 @@ typedef struct _push_addr_frame_t {
 }__attribute__ ((__packed__)) push_addr_frame_t;
 #define PUSH_ADDR_FRAME_PAYLOAD_SIZE    (sizeof(gnb_payload16_t) + sizeof(push_addr_frame_t))
 
+/*
+ * 设计定论：1.7.0 已从 detect_addr_frame_t 中移除原 132 字节 attachment 字段以大幅降低全端口探测上行流量，
+ * 明确不兼容旧版探测帧结构。
+ */
 typedef struct _detect_addr_frame_t {
     struct __attribute__((__packed__)) detect_addr_frame_data {
         unsigned char arg0;              // 'd' first detect 'e' echo detect '\0'

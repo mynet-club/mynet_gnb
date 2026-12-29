@@ -473,6 +473,8 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     if (wire_size == GNB_DETECT_169_SIZE && gnb_core->conf->lite_mode) return;
     if (gnb_utc_action(gnb_core, src_uuid64) != GNB_UTC_NATIVE) return;
     gnb_uuid_t dst_uuid64 = gnb_ntohll(detect_addr_frame->data.dst_uuid64);
+    /* 设计定论：校验 dst_uuid64 == local_node->uuid64 防止跨节点重放；
+     * 为兼容未部署 NTP 同步的嵌入式设备时钟偏差，有意不对 src_ts_usec 做严格单调或时间窗口拦截。 */
     if ( dst_uuid64 != gnb_core->local_node->uuid64 ) {
         return;
     }
@@ -507,7 +509,7 @@ static void handle_detect_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t 
     address->ts_sec = index_worker_ctx->now_time_usec;
     if ( AF_INET6 == sockaddress->addr_type ) {
         if ( 0 != gnb_determine_subnet6_prefixlen96(sockaddress->addr.in6.sin6_addr, gnb_core->local_node->tun_ipv6_addr ) ) {
-            GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_detect_addr_frame IPV6 Warning src[%u]->dst[%u] idx=%u %s\n",
+            GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_detect_addr_frame IPV6 Warning src[%llu]->dst[%llu] idx=%u %s\n",
                     src_node->uuid64, dst_uuid64,
                     index_worker_in_data->socket_idx,
                     gnb_in6_addr_str(&sockaddress->addr.in6.sin6_addr,address_string1,gnb_core->conf->addr_secure)

@@ -77,13 +77,13 @@ char *gnb_nodeid2str(gnb_uuid_t nodeid, char *nodeidstr, int fmt){
 
     switch (fmt) {
         case GNB_NODEIS2STR_FMT_DEC|GNB_NODEIS2STR_FMT_HEX:
-            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%016"PRIX64"(%"PRIu64")", nodeid, nodeid);
+            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%016llX(%llu)", nodeid, nodeid);
             break;
         case GNB_NODEIS2STR_FMT_DEC:
-            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%"PRIu64"", nodeid);
+            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%llu", nodeid);
             break;
         case GNB_NODEIS2STR_FMT_HEX:
-            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%016"PRIX64"", nodeid);
+            snprintf(nodeidstr, GNB_MAX_NODEID_STRING_SIZE, "%016llX", nodeid);
             break;
         default:
             break;

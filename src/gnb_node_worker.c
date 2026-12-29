@@ -371,11 +371,11 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     node->ping_ts_sec  = node_worker_ctx->now_time_sec;
     node->ping_ts_usec = stamp;
     node->udp_addr_status &= ~GNB_NODE_PONG_SEEN;
-    GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "ping src[%llu]->dst[%llu] %s %s ping_ts=%"PRIu64"\n",
+    GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "ping src[%llu]->dst[%llu] %s %s ping_ts=%llu\n",
             gnb_core->local_node->uuid64, node->uuid64,
             gnb_sockaddr_in6_port_str(&node->udp_sockaddr6,address_string1,gnb_core->conf->addr_secure),
             gnb_sockaddr_in4_port_str(&node->udp_sockaddr4,address_string2,gnb_core->conf->addr_secure),
-            node->ping_ts_usec
+            (gnb_uint64_t)node->ping_ts_usec
     );
 }
 
@@ -421,6 +421,8 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame local_node[%llu] src[%llu]=>dst[%llu]\n", gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
         return;
     }
+    /* 设计定论：校验 dst_uuid64 == local_node->uuid64 防止跨节点重放；
+     * 为兼容未部署 NTP 同步的嵌入式设备时钟偏差，有意不对 src_ts_usec 做严格单调或时间窗口拦截。 */
     if ( dst_uuid64 != gnb_core->local_node->uuid64 ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame invalid dst local_node[%llu] src[%llu]=>dst[%llu]\n",
                  gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
@@ -465,11 +467,11 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV6_PING;
         src_node->addr6_update_ts_sec = node_worker_ctx->now_time_sec;
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV6 src[%llu]->dst[%llu] idx=%u %s now=%"PRIu64" src_ts=%"PRIu64" up=%u different=%"PRId64"\n",
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV6 src[%llu]->dst[%llu] idx=%u %s now=%llu src_ts=%llu up=%u different=%"PRId64"\n",
                 src_node->uuid64, dst_uuid64,
                 node_worker_in_data->socket_idx,
                 gnb_sockaddr_in6_port_str(&src_node->udp_sockaddr6,address_string1,gnb_core->conf->addr_secure),
-                node_worker_ctx->now_time_usec, src_ts_usec, addr_update, latency_usec
+                (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)src_ts_usec, addr_update, latency_usec
         );
     }
     char address_string_buffer1[GNB_IP6_PORT_STRING_SIZE];
@@ -497,19 +499,19 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
             memcpy(&src_node->udp_sockaddr4.sin_port, node_ping_frame->data.attachment, sizeof(uint16_t));
             src_node->socket4_idx   = node_worker_in_data->socket_idx;
             addr_update = 1;
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV4 LAN src[%llu]->dst[%llu] idx=%u %s now=%"PRIu64" src_ts=%"PRIu64" up=%u different=%"PRId64"\n",
+            GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV4 LAN src[%llu]->dst[%llu] idx=%u %s now=%llu src_ts=%llu up=%u different=%"PRId64"\n",
                     src_node->uuid64, dst_uuid64,
                     node_worker_in_data->socket_idx,
                     gnb_sockaddr_in4_port_str(&src_node->udp_sockaddr4,address_string1,gnb_core->conf->addr_secure),
-                    node_worker_ctx->now_time_usec, src_ts_usec, addr_update, latency_usec);
+                    (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)src_ts_usec, addr_update, latency_usec);
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV4_PING;
         src_node->addr4_update_ts_sec = node_worker_ctx->now_time_sec;
-        GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV4 src[%llu]->dst[%llu] idx=%u %s now=%"PRIu64" src_ts=%"PRIu64" up=%u different=%"PRId64"\n",
+        GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "handle_ping_frame IPV4 src[%llu]->dst[%llu] idx=%u %s now=%llu src_ts=%llu up=%u different=%"PRId64"\n",
                 src_node->uuid64, dst_uuid64,
                 node_worker_in_data->socket_idx,
                 gnb_sockaddr_in4_port_str(&src_node->udp_sockaddr4,address_string1,gnb_core->conf->addr_secure),
-                node_worker_ctx->now_time_usec, src_ts_usec, addr_update, latency_usec
+                (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)src_ts_usec, addr_update, latency_usec
         );
     }
     node_worker_ctx->node_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PONG;
@@ -637,14 +639,14 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
             node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG) {
             src_node->addr6_ping_latency_usec = address_st.latency_usec;
             if ( 0 == src_node->addr6_ping_latency_usec ) {
-                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr6_ping_latency_usec==0 now=%"PRIu64" dst_ts=%"PRIu64"\n", node_worker_ctx->now_time_usec, dst_ts_usec);
+                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr6_ping_latency_usec==0 now=%llu dst_ts=%llu\n", (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)dst_ts_usec);
             }
         }
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV6 src[%llu]->dst[%llu] idx=%u %s now=%"PRIu64" dst_ts=%"PRIu64" up=%u latency=%"PRId64"\n",
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV6 src[%llu]->dst[%llu] idx=%u %s now=%llu dst_ts=%llu up=%u latency=%"PRId64"\n",
                 src_node->uuid64, dst_uuid64,
                 node_worker_in_data->socket_idx,
                 gnb_sockaddr_in6_port_str(&src_node->udp_sockaddr6,address_string1,gnb_core->conf->addr_secure),
-                node_worker_ctx->now_time_usec,dst_ts_usec, addr_update,src_node->addr6_ping_latency_usec
+                (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)dst_ts_usec, addr_update, src_node->addr6_ping_latency_usec
         );
     }
 
@@ -675,14 +677,14 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
             node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG) {
             src_node->addr4_ping_latency_usec = address_st.latency_usec;
             if ( 0 == src_node->addr4_ping_latency_usec ) {
-                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr4_ping_latency_usec=0 now=%"PRIu64" dst_ts=%"PRIu64"\n", node_worker_ctx->now_time_usec, dst_ts_usec);
+                GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr4_ping_latency_usec=0 now=%llu dst_ts=%llu\n", (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)dst_ts_usec);
             }
         }
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV4 src[%llu]->dst[%llu] idx=%u %s now=%"PRIu64" dst_ts=%"PRIu64" up=%u latency=%"PRId64"\n",
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_pong_frame IPV4 src[%llu]->dst[%llu] idx=%u %s now=%llu dst_ts=%llu up=%u latency=%"PRId64"\n",
                 src_node->uuid64, dst_uuid64,
                 node_worker_in_data->socket_idx,
                 gnb_sockaddr_in4_port_str(&src_node->udp_sockaddr4,address_string1,gnb_core->conf->addr_secure),
-                node_worker_ctx->now_time_usec, dst_ts_usec, addr_update, src_node->addr4_ping_latency_usec
+                (gnb_uint64_t)node_worker_ctx->now_time_usec, (gnb_uint64_t)dst_ts_usec, addr_update, src_node->addr4_ping_latency_usec
         );
     }
 

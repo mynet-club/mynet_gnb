@@ -103,7 +103,7 @@ static void apply(uint64_t gen, uint64_t peer, int expired) {
 }
 
 static void paths(int path) {
-    gnb_p2p_forward_payload_to_node(&core, &dst, packet);
+    assert((gnb_p2p_forward_payload_to_node(&core, &dst, packet) == 0) == (path != NONE));
     expect(path);
     gnb_std_uf_forward_payload_to_node(&core, &dst, packet);
     expect(path);
@@ -216,13 +216,83 @@ static void check_cidr(void) {
     puts("PASS native CIDR longest prefix and route miss");
 }
 
+/* Observe the kernel result separately from remote reachability. */
+static void check_send_status(void) {
+    gnb_pf_ctx_t ctx = {0};
+    ctx.dst_node = &dst;
+    ctx.fwd_payload = packet;
+    conf.unified_forwarding = GNB_UNIFIED_FORWARDING_SUPER;
+    core.now_time_sec = 100;
+    int direct = core.udp_ipv4_sockets[1], relay = core.udp_ipv4_sockets[0];
+    via.socket4_idx = 0;
+    for (int tcp = 0; tcp <= 1; ++tcp) {
+        ctx.ipproto = tcp ? IPPROTO_TCP : IPPROTO_UDP;
+        for (int candidate = 0; candidate <= 1; ++candidate) {
+            for (int mask = 0; mask < 4; ++mask) {
+                dst.unified_forwarding_nodeid = 0;
+                dst.unified_forwarding_node_array[0].uuid64 = candidate ? via.uuid64 : 0;
+                dst.unified_forwarding_node_array[0].last_ts_sec = 100;
+                core.udp_ipv4_sockets[1] = mask & 1 ? direct : -1;
+                core.udp_ipv4_sockets[0] = mask & 2 ? relay : -1;
+                int rc = gnb_unified_forwarding_with_multi_path_tun(&core, &ctx);
+                int sent_direct = (tcp || !candidate) && (mask & 1);
+                int sent_relay = candidate && (mask & 2);
+                if (sent_direct && sent_relay) {
+                    unsigned char buf[256];
+                    assert(rc == 2);
+                    assert(poll(receivers, NEXIT, 1000) > 0);
+                    assert(recv(receivers[DIRECT].fd, buf, sizeof(buf), MSG_DONTWAIT) ==
+                           (ssize_t)GNB_PAYLOAD16_FRAME_SIZE(packet));
+                    expect(RELAY);
+                } else {
+                    assert((rc > 0) == (sent_direct || sent_relay));
+                    if (sent_direct && candidate) {
+                        /* The shared send buffer now contains the last attempted relay. */
+                        gnb_unified_forwarding_frame_foot_t *foot = (void *)(data + 48);
+                        foot->unified_forwarding_nodeid = 0;
+                    }
+                    expect(sent_direct ? DIRECT : sent_relay ? RELAY : NONE);
+                }
+                packet->sub_type = 0;
+                gnb_payload16_set_size(packet, 48);
+            }
+        }
+    }
+    core.udp_ipv4_sockets[1] = direct;
+    core.udp_ipv4_sockets[0] = relay;
+    via.socket4_idx = 1;
+    dst.unified_forwarding_nodeid = 0;
+    dst.unified_forwarding_node_array[0].uuid64 = 0;
+    conf.unified_forwarding = GNB_UNIFIED_FORWARDING_OFF;
+    puts("PASS SUPER TCP/UDP local acceptance, no relay, partial and total failure");
+}
+
 int main(void) {
     setup();
     check_cidr();
+    check_send_status();
     paths(DIRECT);
     core.utc_policy = &table;
     paths(DIRECT);
+    conf.udp_socket_type = GNB_ADDR_TYPE_IPV6;
+    gnb_p2p_forward_payload_to_node(&core, &dst, packet);
+    expect(NONE); /* A known IPv4 address must not bypass IPv6-only mode. */
+    conf.udp_socket_type = GNB_ADDR_TYPE_IPV4;
     check_uf_send(1);
+    gnb_pf_ctx_t ctx = {0};
+    ctx.dst_node = &dst;
+    ctx.fwd_payload = packet;
+    core.now_time_sec += 5;
+    assert(gnb_unified_forwarding_tun(&core, &ctx) == 1);
+    expect(RELAY);
+    assert(dst.unified_forwarding_node_ts_sec == 100);
+    packet->sub_type = 0;
+    gnb_payload16_set_size(packet, 48);
+    core.now_time_sec += GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC + 1;
+    assert(gnb_unified_forwarding_tun(&core, &ctx) < 0);
+    assert(!dst.unified_forwarding_nodeid);
+    expect(NONE);
+    puts("PASS IPv6-only isolation and relay expiry during sends");
     apply(1, 7, 0);
     assert(gnb_utc_action(&core, 7) == GNB_UTC_FORWARD);
     paths(EXPORT);
@@ -254,7 +324,7 @@ int main(void) {
     gnb_forward_via(&core, &dst, &via, packet);
     expect(EXPORT);
     assert(!gnb_utc_block_peer(&table, 9));
-    gnb_forward_via(&core, &dst, &via, packet);
+    assert(gnb_forward_via(&core, &dst, &via, packet) < 0);
     expect(NONE);
     gnb_p2p_forward_payload_to_node(&core, &dst, packet);
     expect(DIRECT);

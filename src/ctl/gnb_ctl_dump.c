@@ -95,7 +95,7 @@ dump_all_node:
             printf("proxy_recovering:1\n");
         if (node->udp_addr_status & GNB_NODE_INGRESS_KNOWN)
             printf("proxy_ingress:%s\n", (node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) ? "closed" : "open");
-        printf("addr4_ping_latency_usec %"PRIu64"\n",node->addr4_ping_latency_usec);
+        printf("addr4_ping_latency_usec %llu\n", (gnb_uint64_t)node->addr4_ping_latency_usec);
         printf("tun_ipv6 %s\n", gnb_in6_addr_str(&node->tun_ipv6_addr, address_string1, addr_secure));
         printf("tun_ipv4 %s\n", gnb_in4_addr_str(&node->tun_addr4, address_string1, addr_secure));
         if ( (node->in_bytes > 1024) && (node->in_bytes < 1024*1024) ) {
@@ -105,7 +105,7 @@ dump_all_node:
         } else if ( (node->in_bytes >= 1024*1024*1024) ) {
             snprintf(in_bytes_string, 128, "%.3fG bytes", ((float)node->in_bytes/(1024*1024*1024)));
         } else {
-            snprintf(in_bytes_string, 128, "%"PRIu64" bytes", node->in_bytes);
+            snprintf(in_bytes_string, 128, "%llu bytes", (gnb_uint64_t)node->in_bytes);
         }
         if ( (node->out_bytes > 1024) && (node->out_bytes < 1024*1024) ) {
             snprintf(out_bytes_string, 128, "%.3fK bytes", ((float)node->out_bytes/1024));
@@ -114,10 +114,10 @@ dump_all_node:
         } else if ( (node->out_bytes >= 1024*1024*1024) ) {
             snprintf(out_bytes_string, 128, "%.3fG bytes", ((float)node->out_bytes/(1024*1024*1024)));
         } else {
-            snprintf(out_bytes_string, 128, "%"PRIu64" bytes", node->out_bytes);
+            snprintf(out_bytes_string, 128, "%llu bytes", (gnb_uint64_t)node->out_bytes);
         }
-        printf("in  %"PRIu64" (%s)\n", node->in_bytes,  in_bytes_string);
-        printf("out %"PRIu64" (%s)\n", node->out_bytes, out_bytes_string);
+        printf("in  %llu (%s)\n", (gnb_uint64_t)node->in_bytes,  in_bytes_string);
+        printf("out %llu (%s)\n", (gnb_uint64_t)node->out_bytes, out_bytes_string);
         printf("public_key %s\n",gnb_get_hex_string64(node->public_key,gnb_hex256_str1));
         sha512((const unsigned char *)(node->shared_secret), 32, (unsigned char *)shared_secret_sha512);
         printf("shared_secret_sha512 %s\n",gnb_get_hex_string128(shared_secret_sha512,gnb_hex256_str1));
@@ -141,9 +141,9 @@ dump_all_node:
         }
 
         gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)node->ping_ts_sec, time_string, 128);
-        printf("ping_ts_sec:%"PRIu64"(%s)\n", node->ping_ts_sec, time_string);
-        printf("addr6_ping_latency_usec:%"PRIu64"\n", node->addr6_ping_latency_usec);
-        printf("addr4_ping_latency_usec:%"PRIu64"\n", node->addr4_ping_latency_usec);
+        printf("ping_ts_sec:%llu(%s)\n", (gnb_uint64_t)node->ping_ts_sec, time_string);
+        printf("addr6_ping_latency_usec:%llu\n", (gnb_uint64_t)node->addr6_ping_latency_usec);
+        printf("addr4_ping_latency_usec:%llu\n", (gnb_uint64_t)node->addr4_ping_latency_usec);
         // Received traffic only. ping_ts_sec records an outgoing probe.
         printf("addr4_update_ts_sec:%"PRIu64"\n", node->addr4_update_ts_sec);
         printf("addr6_update_ts_sec:%"PRIu64"\n", node->addr6_update_ts_sec);
@@ -161,11 +161,11 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 
@@ -176,11 +176,11 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 
@@ -191,11 +191,11 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 
@@ -206,12 +206,12 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address idx=%u %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address idx=%u %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address->socket_idx,
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 
@@ -222,11 +222,11 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 
@@ -237,12 +237,12 @@ dump_all_node:
                 continue;
             }
             gnb_timef("%Y-%m-%d %H:%M:%S", (time_t)gnb_address->ts_sec, time_string, 128);
-            printf("address idx=%u %s ts_sec[%"PRIu64"](%s) latency_usec[%"PRIu64"]\n",
+            printf("address idx=%u %s ts_sec[%llu](%s) latency_usec[%llu]\n",
                    gnb_address->socket_idx,
                    gnb_address_port_str(gnb_address,address_string1,conf->addr_secure),
-                   gnb_address->ts_sec,
+                   (gnb_uint64_t)gnb_address->ts_sec,
                    time_string,
-                   gnb_address->latency_usec
+                   (gnb_uint64_t)gnb_address->latency_usec
             );
         }
 

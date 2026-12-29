@@ -63,6 +63,9 @@ void gnb_setup_unified_forwarding_nodeid(gnb_core_t *gnb_core, gnb_node_t *dst_n
     }
 }
 
+/* Only a missing relay permits SUPER to send the original packet directly. */
+enum { UF_NO_RELAY = -2 };
+
 int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     gnb_node_t *dst_node;
     gnb_payload16_t *payload;
@@ -79,14 +82,17 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     gnb_setup_unified_forwarding_nodeid(gnb_core, dst_node);
     if ( 0 == dst_node->unified_forwarding_nodeid ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "unified forwarding from tun dst=%llu nodeid not found!\n", dst_node->uuid64);
-        return -1;
+        return UF_NO_RELAY;
     }
     unified_forwarding_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, dst_node->unified_forwarding_nodeid);
     if ( NULL == unified_forwarding_node ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "Unified Forwarding from tun fwd %llu not found dst=%llu\n", dst_node->unified_forwarding_nodeid, dst_node->uuid64);
-        return -2;
+        return UF_NO_RELAY;
     }
 
+    /* 设计定论（源头 128 字节安全余量）：
+     * 收包入口已将帧长上限限制为 payload_block_size - 128，此处在末尾追加 32 字节 foot
+     * 始终处于预留物理缓冲区之内，不在此处重复做容量检查。 */
     in_payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
     unified_forwarding_frame_foot = ( (void *)payload ) + in_payload_size;
     payload->sub_type = payload->sub_type | GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED;
@@ -100,7 +106,9 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     dst_node->unified_forwarding_send_seq++;
     unified_forwarding_frame_foot->unified_forwarding_seq = gnb_htonll(dst_node->unified_forwarding_send_seq);
 
-    if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
+    if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) {
+        return -1; /* Do not resend a frame with a relay footer directly. */
+    }
     /* 注意：发包时不刷新 unified_forwarding_node_ts_sec，否则持续发包会无限续期 15 秒缓存、阻断失效中继切换 */
 
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding from tun %llu=>%llu=>%llu seq=%llu *>>\n",
@@ -111,7 +119,8 @@ int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
 int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx) {
     int ret;
     int i;
-    int c = 0;
+    int attempts = 0;
+    int accepted = 0;
     gnb_node_t *dst_node;
     gnb_payload16_t *payload;
     uint16_t in_payload_size;
@@ -127,14 +136,15 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
     if ( GNB_UNIFIED_FORWARDING_HYPER != gnb_core->conf->unified_forwarding ) {
         if ( IPPROTO_TCP != pf_ctx->ipproto ) {
             ret = gnb_unified_forwarding_tun(gnb_core, pf_ctx);
-            if ( 1 != ret ) {
-                gnb_p2p_forward_payload_to_node(gnb_core, dst_node, pf_ctx->fwd_payload);
-            }
-            return ret;
+            if (ret != UF_NO_RELAY) return ret;
+            return gnb_p2p_forward_payload_to_node(gnb_core, dst_node, pf_ctx->fwd_payload) == 0 ? 1 : -1;
         }
     }
 
     payload = pf_ctx->fwd_payload;
+    /* 设计定论（源头 128 字节安全余量）：
+     * 收包入口已将帧长上限限制为 payload_block_size - 128，此处在末尾追加 32 字节 foot
+     * 始终处于预留物理缓冲区之内，不在此处重复做容量检查。 */
     in_payload_size = GNB_PAYLOAD16_FRAME_SIZE(payload);
     unified_forwarding_frame_foot = ( (void *)payload ) + in_payload_size;
     payload->sub_type = payload->sub_type | GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED_MULTI_PATH;
@@ -150,7 +160,7 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
     unified_forwarding_frame_foot->unified_forwarding_seq = gnb_htonll(dst_node->unified_forwarding_send_seq);
 
     /* 先直发到目的节点，再并发转发给最多 5 个未过期候选中继 */
-    gnb_p2p_forward_payload_to_node(gnb_core, dst_node, payload);
+    accepted = gnb_p2p_forward_payload_to_node(gnb_core, dst_node, payload) == 0;
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding with Multi-Path to tun local %llu=>%llu seq=%llu *>>\n",
              gnb_core->local_node->uuid64, dst_node->uuid64, (gnb_uint64_t)dst_node->unified_forwarding_send_seq);
 
@@ -167,16 +177,16 @@ int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_
             continue;
         }
         unified_forwarding_frame_foot->unified_forwarding_nodeid = gnb_htonll(relay_nodeid);
-        if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) < 0) return -1;
+        if (gnb_forward_via(gnb_core, dst_node, unified_forwarding_node, payload) == 0) accepted++;
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*>> Unified Forwarding with Multi-Path to tun %llu=>%llu=>%llu seq=%llu *>>\n",
                  gnb_core->local_node->uuid64, dst_node->uuid64, relay_nodeid, (gnb_uint64_t)dst_node->unified_forwarding_send_seq);
-        c++;
+        attempts++;
         /* 最多转发 5 个中继节点 */
-        if ( c >= 5 ) {
+        if ( attempts >= 5 ) {
             break;
         }
     }
-    return c;
+    return accepted;
 }
 
 int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source_node_addr) {
@@ -337,6 +347,8 @@ int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t
      *   3. 若 seq < array[min_seq_idx]：说明比最近收到的 32 个序号里最老的还旧，直接丢弃；
      *   4. 否则用新到的 seq 覆盖 array[min_seq_idx]（淘汰最老槽位），使窗口自动向前滑动。
      * - 配合 gnb_node_worker.c:sync_node() 每 10 秒清零最大槽位，防止对端时钟曾跳至未来并重启后窗口永久锁死。
+     * - 设计定论（简化防膨胀）：不在 gnb_node_t 新增字段、不做两阶段解密延后提交、不猜验解密后 IP 帧长度、
+     *   不做 10 秒时钟回拨复位；源地址合法性由 gnb_node_match_verified_ip() 统一把关，时钟异常靠 sync_node() 周期退位自愈。
      */
     int max_seq_idx = 0;
     int min_seq_idx = UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE - 1;

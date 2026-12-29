@@ -50,6 +50,11 @@
 #define DETECT_PORT_END   65535
 #define DETECT_PORT_RANGE    25
 
+/*
+ * 设计定论（全端口探测周期与配置单位）：
+ * 1. 全端口探测默认间隔为 3600 秒（1 小时），且不做永久探测次数封顶（当本端 NAT 地址/端口变化时可重新获得打洞机会）；
+ * 2. --detect-interval <usec>,<sec> 保留（微秒, 秒）单位以兼容既有用户配置习惯。
+ */
 #define GNB_ADDRESS_DETECT_INTERVAL_USEC         5000
 #define GNB_FULL_DETECT_INTERVAL_SEC             3600
 
@@ -96,6 +101,7 @@ typedef struct _gnb_conf_t {
     
     #define GNB_ZIP_AUTO   0
     #define GNB_ZIP_FORCE  1
+    #define GNB_ZIP_OFF    2
     int8_t zip;
     int8_t zip_level; // 0:Z_NO_COMPRESSION 9:Z_BEST_COMPRESSION -1 Z_DEFAULT_COMPRESSION
 

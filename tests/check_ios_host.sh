@@ -3,15 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ios=${IOS_ROOT:-../mynet_ios}
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-work="$tmp/mynet_ios"
-# The bridge includes shared mobile headers relative to its sibling Agent.
-mkdir -p "$work/scripts" "$tmp/mynet_agent/shared"
-cp -R "$ios/../mynet_agent/shared/mobilegnb" "$tmp/mynet_agent/shared/"
+sandbox=$(mktemp -d)
+work="$sandbox/mynet_ios"
+trap 'rm -rf "$sandbox"' EXIT
+mkdir -p "$work/scripts" "$sandbox/mynet_agent/shared"
+cp -R "$ios/../mynet_agent/shared/mobilegnb" "$sandbox/mynet_agent/shared/"
 cp "$ios/scripts/build_gnb_ios.sh" "$work/scripts/"
 cp -R "$ios/native" "$work/"
 export MYNET_GNB_ROOT="$PWD"
+# This standalone bridge test links without the app’s embedded UTC daemon.
+export MYNET_EMBED_UTCD=${MYNET_EMBED_UTCD:-0}
 flags=(-DGNB_IOS_BUILD=1 -DNO_GZIP=1 -Isrc -Ilibs -Ilibs/zlib -Imynet/integration -Imynet/proxy -Imynet/utc -Imynet/probe -I"$ios/native")
 for mode in host iphoneos iphonesimulator; do
     bash "$work/scripts/build_gnb_ios.sh" "$mode"
@@ -27,7 +28,24 @@ for mode in host iphoneos iphonesimulator; do
     grep -q ' T _gnb_extensions_attach$' "$work/symbols"
     if grep -q '_gnb_tun_drv_darwin$' "$work/symbols"; then exit 1; fi
     clang "${target[@]}" -I"$ios/native" tests/test_ios_host.c -Wl,-force_load,"$lib" -o "$work/$mode"
-    if [ "$mode" = host ]; then "$work/host"; fi
+    if [ "$mode" = host ]; then
+        make -f Makefile.Darwin gnb_crypto
+        PYTHONPATH=tests python3 -B - "$sandbox/nodes" <<'PYTEST'
+from pathlib import Path
+import socket, sys
+from probe_linux import setup
+root = Path(sys.argv[1])
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("0.0.0.0", 0))
+    port = sock.getsockname()[1]
+setup(root, port - 2, False, 1)
+(root / "port").write_text(str(port))
+conf = root / "2" / "node.conf"
+conf.write_text(conf.read_text().replace("set-tun off", "set-tun on"))
+PYTEST
+        "$work/host" "$sandbox/nodes/2" "$(cat "$sandbox/nodes/port")"
+        echo "PASS iOS TUN failure before worker startup and repeated start"
+    fi
     echo "PASS iOS bridge link $mode"
 done
 clang "${flags[@]}" "$ios/tests/tun_dns.c" -o "$work/dns"
