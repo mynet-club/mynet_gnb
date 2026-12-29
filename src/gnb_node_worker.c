@@ -555,6 +555,19 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
         /* The other end may start later. Retry on the next sync until a
          * challenge succeeds, then resume the normal heartbeat interval. */
         uint64_t interval = GNB_NODE_PING_INTERVAL_SEC;
+        /* A normal 37 s heartbeat is quantized by the sync loop. Two
+         * intervals can exceed the 75 s expiry. Retry a missed heartbeat
+         * on the next sync while the last measured path is still live.
+         * After expiry, the persistent static flag permits normal probes. */
+        if (action == GNB_UTC_NATIVE && (node->type & GNB_NODE_TYPE_STATIC_ADDR) &&
+            !(node->type & (GNB_NODE_TYPE_IDX | GNB_NODE_TYPE_FWD | GNB_NODE_TYPE_RELAY)) &&
+            !(node->node_relay_mode & GNB_NODE_RELAY_FORCE) &&
+            ((node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) ||
+             (node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG)) &&
+            (node->addr4_update_ts_sec || node->addr6_update_ts_sec) &&
+            node->ping_ts_sec > node->addr4_update_ts_sec &&
+            node->ping_ts_sec > node->addr6_update_ts_sec)
+            interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
         if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) &&
             gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64))
             interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
