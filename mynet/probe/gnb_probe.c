@@ -29,11 +29,13 @@ struct mapping {
 struct path_check {
     gnb_node_t *node;
     uint64_t traffic, next, acknowledged;
-    unsigned attempts;
+    unsigned attempts, retries;
+    uint64_t retry_at;
 };
 struct gnb_probe {
     struct path_check checks[MAX_JOBS];
     unsigned cursor;
+    uint64_t next_recovery;
     int additive;
     struct { uint64_t peer, ticket, until, retry; } requested[MAX_JOBS];
     struct mapping current, previous;
@@ -344,7 +346,8 @@ void gnb_ext_probe_pong(gnb_core_t *c, gnb_node_t *node, uint64_t challenge) {
         struct path_check *w = &c->probe->checks[i];
         if (w->node != node || challenge <= w->acknowledged) continue;
         w->acknowledged = challenge;
-        w->attempts = 0;
+        w->attempts = w->retries = 0;
+        w->retry_at = 0;
         w->next = now_us() + 3000000;
         break;
     }
@@ -596,11 +599,22 @@ gnb_node_t *gnb_ext_probe_confirm(gnb_core_t *c) {
     for (unsigned i = 0; !node && i < MAX_JOBS; i++) {
         unsigned index = (p->cursor + i) % MAX_JOBS;
         struct path_check *w = &p->checks[index];
-        if (!w->node || now < w->next || w->attempts >= 2 ||
-            now > w->traffic + 1500000 || !measured(w->node, c->now_time_sec)) continue;
+        if (!w->node || now < w->next || now > w->traffic + 1500000 ||
+            !measured(w->node, c->now_time_sec) || c->conf->lite_mode ||
+            (w->node->node_relay_mode & GNB_NODE_RELAY_FORCE)) continue;
+        if (w->attempts == 2) {
+            /* Keep FWD selected while testing the previous direct path.
+             * Only a verified PONG can clear this state. Do not restart DETECT. */
+            if (w->retries >= 3 || now < w->retry_at || now < p->next_recovery) continue;
+            ++w->retries;
+            w->retry_at = now + (4000000ULL << w->retries);
+            p->next_recovery = now + 250000;
+        } else {
+            ++w->attempts;
+            w->next = now + 1200000;
+            if (w->attempts == 2) w->retry_at = w->next + 4000000;
+        }
         p->cursor = (index + 1) % MAX_JOBS;
-        w->attempts++;
-        w->next = now + 1200000;
         node = w->node;
     }
     pthread_mutex_unlock(&lock);

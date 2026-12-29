@@ -40,14 +40,17 @@ def capture():
     s.settimeout(.25)
     return s
 
-def frames(s,end):
+def frames(s,end,byte_counts=None):
     while time.monotonic()<end:
         try: data,info=s.recvfrom(4096)
         except socket.timeout: continue
         if info[2]!=socket.PACKET_OUTGOING or data[12:14]!=b'\x08\x00' or data[23]!=17: continue
         offset=14+4*(data[14]&15)
         if len(data)>=offset+12:
-            yield struct.unpack_from('!HH6xBB',data,offset)
+            frame = struct.unpack_from('!HH6xBB',data,offset)
+            if byte_counts is not None and frame[2] in (8, 9):
+                byte_counts[frame[0]] += struct.unpack_from('!H',data,offset+4)[0] - 8
+            yield frame
 
 def compare(root,seconds):
     children=[]
@@ -63,11 +66,13 @@ def compare(root,seconds):
                 for n in (1,2): children.append(start(group,n,policy))
                 counters[base+2]=collections.Counter()
         time.sleep(3)
+        sizes = collections.Counter()
         with capture() as s:
-            for src,dst,kind,sub in frames(s,time.monotonic()+seconds):
+            for src,dst,kind,sub in frames(s,time.monotonic()+seconds,sizes):
                 if src in counters: counters[src][kind,sub]+=1
         assert all(p.poll() is None for p in children)
         print(counters,flush=True)
+        print("Index/Node UDP payload bytes", {p:sizes[p] for p in counters}, flush=True)
         for counts in counters.values():
             assert counts[8,1] and not counts[8,5] and not counts[8,3]
         for base in (20000,21000):

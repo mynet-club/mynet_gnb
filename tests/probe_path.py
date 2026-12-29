@@ -1,5 +1,5 @@
 """Linux isolated TUN integration, invoked by TestProbePath. No host routes."""
-import heapq, select, socket, struct, sys, time
+import os, heapq, select, socket, struct, sys, time
 from pathlib import Path
 from probe_linux import setup, start
 
@@ -34,6 +34,15 @@ for p in {33002,33003,35002,35003,*outside.values(),*direct.values()}:
 pending=[]
 events=[]
 cut=False
+phase = 'cold'
+stats = {}
+phase_start = clock()
+def measure(next_phase):
+    global phase, phase_start
+    print('control', phase, round(clock()-phase_start,3), stats, flush=True)
+    stats.clear()
+    phase = next_phase
+    phase_start = clock()
 tun={}
 def pump(duration):
     end=clock()+duration
@@ -50,6 +59,10 @@ def pump(duration):
                 continue
             src,p=addr[1],sock.getsockname()[1]
             kind,sub=data[2:4]
+            if src in (32002,32003) and kind in (8,9):
+                key=(src,kind,sub)
+                count,size=stats.get(key,(0,0))
+                stats[key]=(count+1,size+len(data))
             delay=0
             if p in (35002,35003):
                 dst=32004 if src!=32004 else p-3000
@@ -91,7 +104,7 @@ def packet(n,tag):
 children=[]
 try:
     for n in (1,4,2,3):
-        children.append(start(root,n,root/'index' if n==1 else None))
+        children.append(start(root,n,root/'index' if n==1 else None, os.getenv(f'P1_PEER_{n}') or './gnb'))
         pump(.35)
     pump(2)
     for n in peers:
@@ -112,11 +125,13 @@ try:
     print('elapsed',round(clock()-begin,3),'paths',paths,'DETECT',len(detects))
     if mode=='mixed':
         assert clock()-begin<3 and all(a=='direct' for a,_ in paths) and 0<len(detects)<64
+        measure('active')
         healthy=clock()
         while clock()-healthy<6:
             pump(.25)
             for n in peers:
                 assert packet(n,str(clock()))[0]=='direct','healthy path switched'
+        measure('loss')
         cut=True
         assert packet(2,'cut')[0]=='lost'
         loss=clock()
@@ -127,19 +142,35 @@ try:
         else: raise AssertionError('no fallback')
         print('fallback',round(clock()-loss,2),packet(3,'reverse'))
         assert packet(3,'back')[0]=='fwd'
+        hold = float(os.getenv('P1_HOLD_SECONDS', '0'))
+        if hold:
+            measure('hold')
+            until = clock() + hold
+            while clock() < until:
+                pump(.35)
+                for n in peers:
+                    assert packet(n,str(clock()))[0] == 'fwd', 'switched before direct recovery'
+            for n in peers:
+                # At most three extra PINGs plus a possible native heartbeat.
+                assert stats.get((32000+n,9,1),(0,0))[0] <= 4
+        measure('recovery')
         cut=False
         restored=clock()
-        while clock()-restored<52:
+        # Legacy or mixed pairs can still wait for a native heartbeat.
+        limit = float(os.getenv('P1_RECOVERY_LIMIT', '52'))
+        while clock()-restored < limit:
             pump(.5)
             paths=[packet(n,str(clock())) for n in peers]
             assert all(a!='lost' for a,_ in paths)
             if all(a=='direct' for a,_ in paths): break
         else: raise AssertionError('failed to restore P2P')
+        assert clock()-restored < limit, 'recovery exceeded configured limit'
         print('restored',round(clock()-restored,2),paths)
     else:
         assert all(a=='fwd' for a,_ in paths)
         assert (0<len(detects)<64 if mode=='strict' else not detects)
 finally:
+    measure('end')
     for proc in children:
         proc.kill()
         proc.wait()
