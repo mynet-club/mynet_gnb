@@ -53,7 +53,7 @@ static void create_keypair(gnb_uuid_t uuid64, const char *private_key_file, cons
     gnb_random_data(seed, 32);
     ed25519_create_keypair(ed25519_public_key, ed25519_private_key, (const unsigned char *)seed);
     gnb_bin2hex(ed25519_public_key,  32, hex_string);
-    public_file_fd = open(public_key_file, O_WRONLY|O_CREAT,S_IRUSR|S_IWUSR);
+    public_file_fd = open(public_key_file, O_WRONLY|O_CREAT|O_TRUNC, S_IRUSR|S_IWUSR);
     if ( -1 == public_file_fd ) {
         perror("create public key file");
         exit(0);
@@ -64,7 +64,7 @@ static void create_keypair(gnb_uuid_t uuid64, const char *private_key_file, cons
     }
     close(public_file_fd);
     gnb_bin2hex(ed25519_private_key, 64, hex_string);
-    private_file_fd = open(private_key_file, O_WRONLY|O_CREAT,S_IRUSR|S_IWUSR);
+    private_file_fd = open(private_key_file, O_WRONLY|O_CREAT|O_TRUNC, S_IRUSR|S_IWUSR);
     if ( -1 == private_file_fd ) {
         perror("create private key file");
         exit(0);
@@ -77,10 +77,16 @@ static void create_keypair(gnb_uuid_t uuid64, const char *private_key_file, cons
 }
 
 
+#ifdef GNB_SUITE_ID
+#include "../../mynet/integration/gnb_openwrt_build.h"
+#endif
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
 
     static struct option long_options[] = {
-      { "create",      required_argument, 0, 'c' },
+      { "create",      no_argument,       0, 'c' },
       { "private_key", required_argument, 0, 'p' },
       { "public_key",  required_argument, 0, 'k' },
       { 0, 0, 0, 0 }

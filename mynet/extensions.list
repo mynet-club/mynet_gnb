@@ -1,4 +1,5 @@
 mynet/integration/gnb_extensions.c
+mynet/probe/gnb_probe.c
 mynet/proxy/gnb_proxy.c
 mynet/utc/gnb_utc.c
 mynet/utc/gnb_utc_service.c

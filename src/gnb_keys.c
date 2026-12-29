@@ -110,10 +110,31 @@ int gnb_load_public_key(gnb_core_t *gnb_core, gnb_uuid_t uuid64, unsigned char *
     if ( 64 != rlen ) {
         return -2;
     }
-    gnb_hex2bin(hex_string, public_key, 32);
+    if ( NULL == gnb_hex2bin(hex_string, public_key, 32) ) {
+        memset(public_key, 0, 32);
+        return -3;
+    }
+    int is_zero = 1;
+    int i;
+    for ( i = 0; i < 32; i++ ) {
+        if ( 0 != public_key[i] ) {
+            is_zero = 0;
+            break;
+        }
+    }
+    if ( is_zero ) {
+        return -4;
+    }
     return 0;
 }
 
+/*
+ * 设计说明（无锁并发取舍）：
+ * node_worker 线程定时调用本函数更新 node->pre_crypto_key 与 node->crypto_key 时，
+ * 数据面工作线程（primary_worker / pf_worker）可能正在无锁读取 node->crypto_key。
+ * 为避免数据面每次收发包加锁影响性能，此处有意采用无锁更新；轮换边界至多导致极少数 UDP 包解密失败丢弃，
+ * 无内存越界风险，由上层协议自动重传恢复。
+ */
 void gnb_build_crypto_key(gnb_core_t *gnb_core, gnb_node_t *node) {
     //passcode 将在这个函数中发挥比较重要的作用
     unsigned char buffer[64+4];
@@ -152,21 +173,15 @@ void gnb_update_time_seed(gnb_core_t *gnb_core, uint64_t now_sec){
 }
 
 int gnb_verify_seed_time(gnb_core_t *gnb_core, uint64_t now_sec) {
-    time_t t;
-    struct tm ltm;
-    int r = 0;
-    t = (time_t)now_sec;
-    gmtime_r(&t, &ltm);
-    if ( GNB_CRYPTO_KEY_UPDATE_INTERVAL_HOUR == gnb_core->conf->crypto_key_update_interval ) {
-        r = (ltm.tm_hour + 1) - gnb_core->time_seed_update_factor;
-        gnb_core->time_seed_update_factor = ltm.tm_hour+1;
-    } else if ( GNB_CRYPTO_KEY_UPDATE_INTERVAL_MINUTE == gnb_core->conf->crypto_key_update_interval ) {
-        r = (ltm.tm_min+1) - gnb_core->time_seed_update_factor;
-        gnb_core->time_seed_update_factor = (ltm.tm_min+1);
+    // 以完整的时间片编号（小时片或分钟片）判断是否跨周期，避免 1970 初始值或跨天同小时碰撞
+    int slot;
+    if ( GNB_CRYPTO_KEY_UPDATE_INTERVAL_MINUTE == gnb_core->conf->crypto_key_update_interval ) {
+        slot = (int)(now_sec / 60) + 1;
     } else {
-        r = (ltm.tm_hour+1) - gnb_core->time_seed_update_factor;
-        gnb_core->time_seed_update_factor = ltm.tm_hour+1;
+        slot = (int)(now_sec / 3600) + 1;
     }
+    int r = slot - gnb_core->time_seed_update_factor;
+    gnb_core->time_seed_update_factor = slot;
     return r;
 }
 

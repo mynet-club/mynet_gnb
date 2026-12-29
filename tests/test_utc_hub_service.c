@@ -3,6 +3,7 @@
 #endif
 #include "gnb_utc_service.h"
 #include <assert.h>
+#include <pthread.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +27,26 @@ static void write_text(const char *suffix, const char *text) {
     char file[1200]; FILE *f; name(suffix, file); f = fopen(file, "w"); assert(f);
     assert(fputs(text, f) >= 0); assert(!fclose(f)); assert(!chmod(file, 0600));
 }
-static int poll(gnb_utc_service_t *s) { s->last_poll = 0; return gnb_utc_service_poll(s); }
+/* Poll on a worker with the stack budget of an OpenWrt musl pthread.
+ * Keep the test's large input fixtures on the main thread. */
+struct poll_call { gnb_utc_service_t *service; int result; };
+static void *poll_worker(void *arg) {
+    struct poll_call *call = arg;
+    call->result = gnb_utc_service_poll(call->service);
+    return NULL;
+}
+static int poll(gnb_utc_service_t *s) {
+    pthread_t worker;
+    pthread_attr_t attr;
+    struct poll_call call = {s, -1};
+    s->last_poll = 0;
+    assert(!pthread_attr_init(&attr));
+    assert(!pthread_attr_setstacksize(&attr, 128 * 1024));
+    assert(!pthread_create(&worker, &attr, poll_worker, &call));
+    assert(!pthread_attr_destroy(&attr));
+    assert(!pthread_join(worker, NULL));
+    return call.result;
+}
 static gnb_utc_action_t route(gnb_utc_service_t *s, uint64_t peer, gnb_utc_endpoint_t *endpoint) {
     return gnb_utc_route(&s->table, peer, time(NULL), 1, endpoint);
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MyNet GNB Manager"
+  short_description: "Review GNB versions, channels and release evidence"
+  default_prompt: "Use $gnb-manager to review the selected GNB worktree and channel."

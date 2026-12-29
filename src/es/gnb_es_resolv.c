@@ -53,7 +53,7 @@ static char * check_domain_name(char *host_string) {
         if ( '.' == host_string[i] ) {
             continue;
         }
-        if ( host_string[i] >= 'a' && host_string[i] <= 'z' ) {
+        if ( (host_string[i] >= 'a' && host_string[i] <= 'z') || (host_string[i] >= 'A' && host_string[i] <= 'Z') ) {
             return host_string;
         }
     }
@@ -71,7 +71,7 @@ static void gnb_do_resolv_node_address(gnb_node_t *node, char *host_string, uint
     struct addrinfo *result;
     struct addrinfo *cur;
     ret = getaddrinfo(host_string, NULL, &hints, &result);
-    if ( -1 == ret ) {
+    if ( 0 != ret ) {
         return;
     }
     gnb_address_list_t *resolv_address_list;
@@ -180,6 +180,10 @@ void gnb_load_wan_ipv6_address(gnb_es_ctx *es_ctx) {
     char host_string[46+1];
     int num;
     num = fscanf(file,"%46s\n",host_string);
+    fclose(file);
+    if ( 1 != num ) {
+        return;
+    }
     int s;
     s = inet_pton(AF_INET6, host_string, (struct in_addr *)&es_ctx->ctl_block->core_zone->wan6_addr);
     if (s <= 0) {

@@ -30,9 +30,13 @@ typedef struct _gnb_fixed_pool_t{
 gnb_fixed_pool_t* gnb_fixed_pool_create(gnb_heap_t *heap, uint32_t array_len, uint32_t bsize) {
     uint32_t mem_size;
     gnb_fixed_pool_t *fixed_pool;
-    mem_size = array_len*bsize;    
+    bsize = ALIGN_UP_8(bsize);
+    if ( 0 == bsize ) {
+        return NULL;
+    }
+    mem_size = array_len * bsize;
     if ( array_len > mem_size || bsize > mem_size ) {
-        return NULL;    
+        return NULL;
     }
     fixed_pool = (gnb_fixed_pool_t *)gnb_heap_alloc(heap, sizeof(gnb_fixed_pool_t) + sizeof(void *) * array_len);
     if ( NULL==fixed_pool ) {
@@ -47,9 +51,9 @@ gnb_fixed_pool_t* gnb_fixed_pool_create(gnb_heap_t *heap, uint32_t array_len, ui
     }
     memset(fixed_pool->block, 0, bsize * array_len);
     fixed_pool->array_len = array_len;
-    int i;
-    void *p;
-    p = fixed_pool->block;
+    uint32_t i;
+    unsigned char *p;
+    p = (unsigned char *)fixed_pool->block;
     for ( i=0; i<array_len; i++ ) {
         fixed_pool->array[i] = p;
         p += bsize;

@@ -44,7 +44,10 @@ int gnb_bind_udp_socket_ipv4(int socketfd,const char *host, int port) {
     svr_addr.sin_family = AF_INET;
     svr_addr.sin_port = htons(port);
     if ( NULL != host ) {
-        svr_addr.sin_addr.s_addr = inet_addr(host);
+        if ( 1 != inet_pton(AF_INET, host, &svr_addr.sin_addr) ) {
+            fprintf(stderr, "invalid ipv4 listen address: [%s]\n", host);
+            return -1;
+        }
     } else {
         svr_addr.sin_addr.s_addr = htonl(INADDR_ANY);
     }
@@ -67,7 +70,10 @@ int gnb_bind_udp_socket_ipv6(int socketfd,const char *host, int port) {
     svr_addr.sin6_port   = htons(port);
 
     if ( NULL != host ) {
-        inet_pton( AF_INET6, host, &svr_addr.sin6_addr);
+        if ( 1 != inet_pton(AF_INET6, host, &svr_addr.sin6_addr) ) {
+            fprintf(stderr, "invalid ipv6 listen address: [%s]\n", host);
+            return -1;
+        }
     } else {
         svr_addr.sin6_addr = in6addr_any;
     }

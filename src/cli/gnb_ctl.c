@@ -101,7 +101,13 @@ static void show_useage(int argc,char *argv[]) {
     printf("  %s -b gnb.map -w core.log.file.rotate=1\n", argv[0]);
 }
 
+#ifdef GNB_SUITE_ID
+#include "../../mynet/integration/gnb_openwrt_build.h"
+#endif
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
     int r;
     char *ctl_block_file = NULL;
     uint8_t  address_opt      = 0;

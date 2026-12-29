@@ -32,6 +32,7 @@
 
 #include "gnb.h"
 #include "gnb_utc.h"
+#include "gnb_probe_hooks.h"
 #include "gnb_proxy.h"
 #include "gnb_time.h"
 #include "gnb_keys.h"
@@ -39,6 +40,9 @@
 #include "gnb_worker.h"
 #include "gnb_ring_buffer_fixed.h"
 #include "gnb_worker_queue_data.h"
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+#include "gnb_dual_index.h"
+#endif
 #include "gnb_pingpong_frame_type.h"
 #include "gnb_uf_node_frame_type.h"
 #include "gnb_unified_forwarding.h"
@@ -59,37 +63,52 @@ typedef struct _node_worker_ctx_t {
     uint64_t now_time_usec;
     uint64_t now_time_sec;
     uint64_t last_sync_ts_sec;
+#if defined(__ANDROID__) && !defined(GNB_NO_PROBE)
+    struct sockaddr_in lan_dst;
+    uint64_t lan_peer, lan_stamp;
+    int lan_verified;
+    uint64_t lan_next;
+#endif
     uint64_t last_exit_scan_sec;
     pthread_t thread_worker;
 } node_worker_ctx_t;
 
 void update_node_crypto_key(gnb_core_t *gnb_core, uint64_t now_sec);
 
+/*
+ * 更新目的节点 node 的统一转发候选数组（node->unified_forwarding_node_array）：
+ * 当收到通知表明 uf_node 可以作为中继协助转发到 node 时，将 uf_node 写入或刷新到候选表中。
+ */
 static void update_unified_forwarding_node_array(gnb_core_t *gnb_core, gnb_node_t *node, gnb_node_t *uf_node) {
     int i;
     int find_idx = -1;
     int pop_idx  = 0;
-    uint64_t last_ts_sec = 0l;
+    uint64_t oldest_ts_sec = node->unified_forwarding_node_array[0].last_ts_sec;
     node_worker_ctx_t *node_worker_ctx = gnb_core->node_worker->ctx;
     for ( i=0; i<GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE; i++ ) {
         if ( 0 == node->unified_forwarding_node_array[i].uuid64 ) {
+            // 1. 优先占用空槽
             find_idx = i;
             break;
         }
         if ( uf_node->uuid64 == node->unified_forwarding_node_array[i].uuid64 ) {
+            // 2. 已存在则原位刷新时间戳
             find_idx = i;
             break;
         }
         if ( (node_worker_ctx->now_time_sec - node->unified_forwarding_node_array[i].last_ts_sec) > GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC ) {
+            // 3. 复用已过期的槽位
             find_idx = i;
             break;
         }
-        if ( node->unified_forwarding_node_array[i].last_ts_sec > last_ts_sec ) {
-            last_ts_sec = node->unified_forwarding_node_array[i].last_ts_sec;
+        // 同步记录最旧（last_ts_sec 最小）的槽位，供表满且均未过期时淘汰
+        if ( node->unified_forwarding_node_array[i].last_ts_sec < oldest_ts_sec ) {
+            oldest_ts_sec = node->unified_forwarding_node_array[i].last_ts_sec;
             pop_idx = i;
         }
     }
     if ( -1 == find_idx ) {
+        // 4. 所有槽位均满且均未过期，淘汰最旧的槽位
         find_idx = pop_idx;
     }
     node->unified_forwarding_node_array[find_idx].uuid64 = uf_node->uuid64;
@@ -97,6 +116,9 @@ static void update_unified_forwarding_node_array(gnb_core_t *gnb_core, gnb_node_
 }
 
 static void handle_uf_node_notify_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_worker_in_data){
+    if ( GNB_PAYLOAD16_DATA_SIZE(&node_worker_in_data->payload_st) < sizeof(uf_node_notify_frame_t) ) {
+        return;
+    }
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
     node_worker_ctx_t *node_worker_ctx = gnb_core->node_worker->ctx;
     uf_node_notify_frame_t *uf_node_notify_frame = (uf_node_notify_frame_t *)&node_worker_in_data->payload_st.data;
@@ -171,6 +193,152 @@ static void unifield_forwarding_notify(gnb_core_t *gnb_core, gnb_node_t *dst_nod
     }
 }
 
+static uint64_t prepare_signed_ping(gnb_core_t *gnb_core, gnb_node_t *node, node_worker_ctx_t *node_worker_ctx) {
+    /* Keep the challenge separate from the worker's scheduling clock. */
+    uint64_t stamp = gnb_timestamp_usec();
+    if (!stamp) stamp = node_worker_ctx->now_time_usec;
+    node_worker_ctx->node_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PING;
+    gnb_payload16_set_data_len(node_worker_ctx->node_frame_payload, sizeof(node_ping_frame_t));
+    node_ping_frame_t *node_ping_frame = (node_ping_frame_t *)node_worker_ctx->node_frame_payload->data;
+    memset(node_ping_frame, 0, sizeof(node_ping_frame_t));
+    node_ping_frame->data.src_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
+    node_ping_frame->data.dst_uuid64 = gnb_htonll(node->uuid64);
+    node_ping_frame->data.src_ts_usec = gnb_htonll(stamp);
+    snprintf((char *)node_ping_frame->data.text, 32, "%llu --PING-> %llu", gnb_core->local_node->uuid64, node->uuid64);
+    if ( 0 == gnb_core->conf->lite_mode ) {
+        ed25519_sign(node_ping_frame->src_sign, (const unsigned char *)&node_ping_frame->data, sizeof(struct ping_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
+    }
+    return stamp;
+}
+
+#if defined(__ANDROID__) && !defined(GNB_NO_PROBE)
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <android/log.h>
+
+/* Require an on-link, private unicast address, never the router's
+ * broadcast address or our own address. */
+static int wifi_target(const struct in_addr *peer) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list)) return 0;
+    int ok = 0;
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || !i->ifa_netmask || i->ifa_addr->sa_family != AF_INET ||
+            strncmp(i->ifa_name, "wlan", 4)) continue;
+        uint32_t local = ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr);
+        uint32_t mask = ntohl(((struct sockaddr_in *)i->ifa_netmask)->sin_addr.s_addr);
+        if ((local >> 24) != 10 && (local >> 20) != 0xac1 && (local >> 16) != 0xc0a8) continue;
+        if (mask < 0xffff0000u || mask > 0xfffffffcu) continue;
+        if (peer) {
+            uint32_t ip = ntohl(peer->s_addr);
+            if (ip == local || ((ip ^ local) & mask) || !(ip & ~mask) || (ip & ~mask) == ~mask) continue;
+        }
+        ok = 1;
+        break;
+    }
+    freeifaddrs(list);
+    return ok;
+}
+
+static uint64_t lan_hint(gnb_core_t *c, struct in_addr *addr, uint64_t *ticket) {
+    char path[PATH_MAX], ip[16];
+    unsigned long long self, expires, id;
+    if (snprintf(path,sizeof(path),"%s/../.lan-%llu",c->conf->conf_dir,(unsigned long long)c->local_node->uuid64) >= (int)sizeof(path)) return 0;
+    FILE *f = fopen(path,"r");
+    if (!f) return 0;
+    uint64_t found = 0;
+    uint64_t now = time(NULL);
+    if (fscanf(f,"%llu %llu",&self,&expires)==2 && self==c->local_node->uuid64 &&
+        now < expires && expires <= now + 600) {
+        while (fscanf(f,"%llu %15s",&id,ip)==2) {
+            if (!id || self == id || gnb_utc_action(c,id) != GNB_UTC_NATIVE) continue;
+            *ticket = gnb_ext_probe_ticket(c,self,id);
+            if (*ticket && inet_pton(AF_INET,ip,addr)==1 && wifi_target(addr)) {
+                found = id;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+#endif
+
+#if (defined(__ANDROID__) || defined(GNB_IOS_BUILD)) && !defined(GNB_NO_PROBE)
+static int send_candidate_ping(gnb_core_t *c, node_worker_ctx_t *ctx, gnb_node_t *node, struct sockaddr_in dst) {
+#ifdef GNB_IOS_BUILD
+    if (c->ctl_block->core_zone->gnb_core_flag != GNB_CORE_FLAG_START) return 0;
+#endif
+    uint64_t stamp = prepare_signed_ping(c,node,ctx);
+    ssize_t sent = sendto(c->udp_ipv4_sockets[0],ctx->node_frame_payload,
+        GNB_PAYLOAD16_FRAME_SIZE(ctx->node_frame_payload),0,(struct sockaddr *)&dst,sizeof(dst));
+    if (sent < 0) return 0;
+    node->ping_ts_usec = stamp;
+    node->ping_ts_sec = ctx->now_time_sec;
+    return 1;
+}
+
+static void challenge_candidate(gnb_core_t *c, node_worker_ctx_t *ctx, uint64_t peer,
+                                uint64_t ticket, struct sockaddr_in dst, int local) {
+    gnb_node_t *node = GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,peer);
+    if (!node || ((node->type | c->local_node->type) & GNB_NODE_TYPE_SLIENCE) ||
+        (node->node_relay_mode & GNB_NODE_RELAY_FORCE)) return;
+    gnb_path_lock(c->utc_policy);
+    if (gnb_utc_action(c,peer) == GNB_UTC_NATIVE &&
+        (local ? gnb_ext_probe_charge_lan(c,peer,ticket) : gnb_ext_probe_charge_ping(c,peer,ticket))) {
+        int sent = send_candidate_ping(c,ctx,node,dst);
+#ifdef __ANDROID__
+        if (sent && local) {
+            ctx->lan_next = ctx->now_time_sec + 5;
+            ctx->lan_peer = peer;
+            ctx->lan_dst = dst;
+            ctx->lan_stamp = node->ping_ts_usec;
+            ctx->lan_verified = 0;
+        }
+        if (sent) __android_log_print(ANDROID_LOG_INFO,"GnbLan","%s challenge peer=%u",
+                                      local ? "wifi":"public",(unsigned)(peer%100000));
+#else
+        (void)sent;
+#endif
+    }
+    gnb_path_unlock(c->utc_policy);
+}
+
+static void try_candidate_ping(gnb_core_t *c, node_worker_ctx_t *ctx) {
+#ifdef __ANDROID__
+    /* Reconfirm only a matching signed LAN response after the 2.5s
+     * index burst. Do not pin a route or suppress other candidates. */
+    if (ctx->lan_stamp && ctx->now_time_usec - ctx->lan_stamp >= 3000000) {
+        gnb_node_t *n = GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,ctx->lan_peer);
+        if (ctx->lan_verified && n && ctx->now_time_usec - ctx->lan_stamp < 5000000 &&
+            wifi_target(&ctx->lan_dst.sin_addr)) {
+            gnb_path_lock(c->utc_policy);
+            if (gnb_utc_action(c,n->uuid64) == GNB_UTC_NATIVE &&
+                send_candidate_ping(c,ctx,n,ctx->lan_dst))
+                __android_log_print(ANDROID_LOG_INFO,"GnbLan","confirmed peer ping");
+            gnb_path_unlock(c->utc_policy);
+        }
+        ctx->lan_stamp = 0;
+    }
+#endif
+    if (!c->local_node || c->conf->lite_mode || !c->conf->safe_index ||
+        !c->conf->udp4_socket_num || !c->probe) return;
+#ifdef __ANDROID__
+    if (!ctx->lan_stamp && ctx->now_time_sec >= ctx->lan_next) {
+        struct sockaddr_in dst = { .sin_family = AF_INET, .sin_port = htons(9016) };
+        uint64_t ticket = 0;
+        uint64_t peer = lan_hint(c,&dst.sin_addr,&ticket);
+        if (peer) challenge_candidate(c,ctx,peer,ticket,dst,1);
+    }
+#endif
+    struct sockaddr_in dst = { .sin_family = AF_INET };
+    uint64_t ticket = 0;
+    uint64_t peer = gnb_ext_probe_ping_candidate(c,&dst,&ticket);
+    if (peer) challenge_candidate(c,ctx,peer,ticket,dst,0);
+}
+#endif
+
 static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     int ret;
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
@@ -180,6 +348,14 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
     gnb_utc_action_t action = gnb_utc_action(gnb_core, node->uuid64);
     if (action == GNB_UTC_BLOCK) return;
     if (action == GNB_UTC_NATIVE) {
+        /* Keep live paths and infrastructure heartbeats. A stale endpoint
+         * alone must not restart discovery after its grant has expired. */
+        if (!(node->type & (GNB_NODE_TYPE_IDX | GNB_NODE_TYPE_FWD | GNB_NODE_TYPE_RELAY)) &&
+            /* STATIC aliases PONG in 1.7.0; require a measured round trip. */
+            !((node->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG) && node->addr4_ping_latency_usec > 0) &&
+            !((node->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG) && node->addr6_ping_latency_usec > 0) &&
+            !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64) &&
+            !gnb_ext_probe_discovery(gnb_core, node->uuid64)) return;
         if (INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
             !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr))) return;
         if ((node->udp_addr_status & ~GNB_NODE_PROXY_FLAGS) == GNB_NODE_STATUS_UNREACHABL &&
@@ -187,23 +363,13 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
                             GNB_NODE_TYPE_STATIC_ADDR)) &&
             !gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64)) return;
     }
-    node_worker_ctx->node_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PING;
-    gnb_payload16_set_data_len(node_worker_ctx->node_frame_payload, sizeof(node_ping_frame_t));
-    node_ping_frame_t *node_ping_frame = (node_ping_frame_t *)node_worker_ctx->node_frame_payload->data;
-    memset(node_ping_frame, 0, sizeof(node_ping_frame_t));
-    node_ping_frame->data.src_uuid64 = gnb_htonll(gnb_core->local_node->uuid64);
-    node_ping_frame->data.dst_uuid64 = gnb_htonll(node->uuid64);
-    node_ping_frame->data.src_ts_usec = gnb_htonll(node_worker_ctx->now_time_usec);
-    snprintf((char *)node_ping_frame->data.text, 32, "%llu --PING-> %llu", gnb_core->local_node->uuid64, node->uuid64);
-    if ( 0 == gnb_core->conf->lite_mode ) {
-        ed25519_sign(node_ping_frame->src_sign, (const unsigned char *)&node_ping_frame->data, sizeof(struct ping_frame_data), gnb_core->ed25519_public_key, gnb_core->ed25519_private_key);
-    }
+    uint64_t stamp = prepare_signed_ping(gnb_core, node, node_worker_ctx);
     //PING frame 尽可能 ipv4 和 ipv6 都发送
     gnb_send_to_node(gnb_core, node, node_worker_ctx->node_frame_payload, GNB_ADDR_TYPE_IPV6|GNB_ADDR_TYPE_IPV4);
     if (gnb_utc_action(gnb_core, node->uuid64) == GNB_UTC_BLOCK) return;
     //更新 node 的ping 时间戳
     node->ping_ts_sec  = node_worker_ctx->now_time_sec;
-    node->ping_ts_usec = node_worker_ctx->now_time_usec;
+    node->ping_ts_usec = stamp;
     node->udp_addr_status &= ~GNB_NODE_PONG_SEEN;
     GNB_LOG3(gnb_core->log,GNB_LOG_ID_NODE_WORKER, "ping src[%llu]->dst[%llu] %s %s ping_ts=%"PRIu64"\n",
             gnb_core->local_node->uuid64, node->uuid64,
@@ -212,6 +378,30 @@ static void send_ping_frame(gnb_core_t *gnb_core, gnb_node_t *node) {
             node->ping_ts_usec
     );
 }
+
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+/* sync_node records ping_ts_sec even when no address was available.
+ * Do not defer the first real signed PING for a full heartbeat interval.
+ * The ordinary partition is immutable after index worker init. */
+static void confirm_new_ordinary(gnb_core_t *c) {
+    if (!c->conf->safe_index || c->conf->lite_mode || !c->index_worker ||
+        !c->local_node || (c->local_node->type & GNB_NODE_TYPE_SLIENCE)) return;
+    index_worker_ctx_t *idx = c->index_worker->ctx;
+    if (!idx || !idx->ordinary) return;
+    for (size_t i=0;i<idx->peer_count;i++) {
+        gnb_node_t *n = GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,idx->peers[i]);
+        if (!n || n->ping_ts_usec || (n->type & GNB_NODE_TYPE_SLIENCE) ||
+            (n->node_relay_mode & GNB_NODE_RELAY_FORCE) ||
+            !(n->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG|GNB_NODE_STATUS_IPV4_PING)) ||
+            !n->udp_sockaddr4.sin_port || !n->udp_sockaddr4.sin_addr.s_addr) continue;
+        gnb_path_lock(c->utc_policy);
+        if (gnb_utc_action(c,n->uuid64) == GNB_UTC_NATIVE)
+            send_ping_frame(c,n);
+        gnb_path_unlock(c->utc_policy);
+        if (n->ping_ts_usec) break;
+    }
+}
+#endif
 
 static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_worker_in_data) {
     if ( GNB_PAYLOAD16_DATA_SIZE(&node_worker_in_data->payload_st) < sizeof(node_ping_frame_t) ) {
@@ -226,9 +416,14 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     gnb_sockaddress_t *node_addr = &node_worker_in_data->node_addr_st;
     uint8_t addr_update = 0;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
-    if (src_uuid64 == gnb_core->local_node->uuid64) {
+    if ( src_uuid64 == gnb_core->local_node->uuid64 ) {
         //目标节点和当前节点在同一个子网里，当前节点发 ping frame 经过路由的nat又转回给了当前节点
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame local_node[%llu] src[%llu]=>dst[%llu]\n", gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
+        return;
+    }
+    if ( dst_uuid64 != gnb_core->local_node->uuid64 ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "handle_ping_frame invalid dst local_node[%llu] src[%llu]=>dst[%llu]\n",
+                 gnb_core->local_node->uuid64, src_uuid64, dst_uuid64);
         return;
     }
     gnb_node_t *src_node = GNB_HASH32_UINT64_GET_PTR(gnb_core->uuid_node_map, src_uuid64);
@@ -397,11 +592,24 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         (node_worker_in_data->payload_st.sub_type != PAYLOAD_SUB_TYPE_PONG ||
          !src_node->ping_ts_usec || dst_ts_usec != src_node->ping_ts_usec ||
          dst_ts_usec > node_worker_ctx->now_time_usec)) return;
-    if ( node_worker_ctx->now_time_usec > dst_ts_usec ) {
-        address_st.latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec;
-    } else {
-        address_st.latency_usec = 1;
+#if defined(__ANDROID__) && !defined(GNB_NO_PROBE)
+    if (action == GNB_UTC_NATIVE && node_worker_ctx->lan_stamp &&
+        node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG &&
+        src_uuid64 == node_worker_ctx->lan_peer && dst_ts_usec == node_worker_ctx->lan_stamp &&
+        node_worker_ctx->now_time_usec - dst_ts_usec < 2000000 &&
+        node_addr->addr_type == AF_INET && node_worker_in_data->socket_idx == 0 &&
+        !node_worker_ctx->lan_verified &&
+        !gnb_cmp_sockaddr_in(&node_worker_ctx->lan_dst,&node_addr->addr.in) &&
+        wifi_target(&node_addr->addr.in.sin_addr)) {
+        node_worker_ctx->lan_dst = node_addr->addr.in;
+        node_worker_ctx->lan_verified = 1;
+        __android_log_print(ANDROID_LOG_INFO,"GnbLan","matched signed pong");
     }
+#endif
+    /* Queue residence is local scheduling delay, not network RTT. */
+    uint64_t arrival = node_worker_in_data->received_usec;
+    if (!arrival) arrival = node_worker_ctx->now_time_usec;
+    address_st.latency_usec = arrival > dst_ts_usec ? arrival - dst_ts_usec : 1;
     if (AF_INET6 == node_addr->addr_type) {
         if (action == GNB_UTC_NATIVE) {
             if ( 0 != gnb_determine_subnet6_prefixlen96(node_addr->addr.in6.sin6_addr, gnb_core->local_node->tun_ipv6_addr ) ) {
@@ -425,8 +633,9 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV6_PONG;
         src_node->addr6_update_ts_sec = node_worker_ctx->now_time_sec;
-        if ( dst_ts_usec == src_node->ping_ts_usec ) {
-            src_node->addr6_ping_latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec + 1;
+        if (dst_ts_usec && dst_ts_usec == src_node->ping_ts_usec && arrival >= dst_ts_usec &&
+            node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG) {
+            src_node->addr6_ping_latency_usec = address_st.latency_usec;
             if ( 0 == src_node->addr6_ping_latency_usec ) {
                 GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr6_ping_latency_usec==0 now=%"PRIu64" dst_ts=%"PRIu64"\n", node_worker_ctx->now_time_usec, dst_ts_usec);
             }
@@ -462,8 +671,9 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         }
         src_node->udp_addr_status |= GNB_NODE_STATUS_IPV4_PONG;
         src_node->addr4_update_ts_sec = node_worker_ctx->now_time_sec;
-        if ( dst_ts_usec == src_node->ping_ts_usec ) {
-            src_node->addr4_ping_latency_usec = node_worker_ctx->now_time_usec - dst_ts_usec  + 1;
+        if (dst_ts_usec && dst_ts_usec == src_node->ping_ts_usec && arrival >= dst_ts_usec &&
+            node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG) {
+            src_node->addr4_ping_latency_usec = address_st.latency_usec;
             if ( 0 == src_node->addr4_ping_latency_usec ) {
                 GNB_LOG3(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "addr4_ping_latency_usec=0 now=%"PRIu64" dst_ts=%"PRIu64"\n", node_worker_ctx->now_time_usec, dst_ts_usec);
             }
@@ -476,6 +686,11 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
     }
 
+    if (action == GNB_UTC_NATIVE && !gnb_core->conf->lite_mode &&
+        node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG &&
+        dst_ts_usec && dst_ts_usec == src_node->ping_ts_usec &&
+        dst_ts_usec <= node_worker_ctx->now_time_usec)
+        gnb_ext_probe_pong(gnb_core, src_node, dst_ts_usec);
     //处理附件
     gnb_payload16_t *payload_attachment = (gnb_payload16_t *)node_pong_frame->data.attachment;
     node_attachment_tun_sockaddress_t *attachment_tun_sockaddress;
@@ -587,6 +802,19 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
             gnb_path_unlock(gnb_core->utc_policy);
             continue;
         }
+        if ( GNB_UNIFIED_FORWARDING_SUPER == gnb_core->conf->unified_forwarding
+             || GNB_UNIFIED_FORWARDING_HYPER == gnb_core->conf->unified_forwarding ) {
+            /* 每周期（10s）清零最大序号槽位，避免对端时钟曾跳至未来并重启后去重窗口永久锁死；
+             * 与 pf 线程无锁并发读写单个 uint64_t 槽位为已知性能取舍，最坏仅偶发单包重复。 */
+            int j;
+            int max_seq_idx = 0;
+            for ( j = 1; j < UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE; j++ ) {
+                if ( node->unified_forwarding_recv_seq_array[j] > node->unified_forwarding_recv_seq_array[max_seq_idx] ) {
+                    max_seq_idx = j;
+                }
+            }
+            node->unified_forwarding_recv_seq_array[max_seq_idx] = 0;
+        }
         if (action == GNB_UTC_NATIVE && INADDR_ANY == node->udp_sockaddr4.sin_addr.s_addr &&
             !memcmp(&node->udp_sockaddr6.sin6_addr, &in6addr_any, sizeof(struct in6_addr)) &&
             gnb_core->index_address_ring.address_list->num > 0) {
@@ -602,6 +830,13 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
         uint64_t interval = GNB_NODE_PING_INTERVAL_SEC;
         if (!(node->udp_addr_status & (GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG)) &&
             gnb_utc_managed_peer(gnb_core->utc_policy, node->uuid64))
+            interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
+        /* A peer may have answered normally before its own grant arrived.
+         * DETECT/PONG2 alone does not measure our outbound RTT. */
+        if (action == GNB_UTC_NATIVE && !gnb_core->conf->lite_mode &&
+            !(node->node_relay_mode & GNB_NODE_RELAY_FORCE) &&
+            !node->addr4_ping_latency_usec && !node->addr6_ping_latency_usec &&
+            gnb_ext_probe_ticket(gnb_core, gnb_core->local_node->uuid64, node->uuid64))
             interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
         if (node_worker_ctx->now_time_sec - node->ping_ts_sec >= interval)
             send_ping_frame(gnb_core, node);
@@ -678,12 +913,33 @@ static void* thread_worker_func( void *data ) {
     gnb_core_t *gnb_core = node_worker_ctx->gnb_core;
     gnb_node_worker->thread_worker_flag     = 1;
     gnb_node_worker->thread_worker_run_flag = 1;
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+    uint64_t last_local_check = 0;
+#endif
     gnb_worker_wait_primary_worker_started(gnb_core);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "start %s success!\n", gnb_node_worker->name);
     do {
         gnb_worker_sync_time(&node_worker_ctx->now_time_sec, &node_worker_ctx->now_time_usec);
         update_node_crypto_key(gnb_core, node_worker_ctx->now_time_sec);
         handle_recv_queue(gnb_core);
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+        if (node_worker_ctx->now_time_sec != last_local_check) {
+            last_local_check = node_worker_ctx->now_time_sec;
+            confirm_new_ordinary(gnb_core);
+#ifndef GNB_NO_PROBE
+            try_candidate_ping(gnb_core,node_worker_ctx);
+#endif
+        }
+#endif
+#ifndef GNB_NO_PROBE
+        gnb_node_t *confirmed = gnb_ext_probe_confirm(gnb_core);
+        if (confirmed) {
+            gnb_path_lock(gnb_core->utc_policy);
+            if (gnb_utc_action(gnb_core, confirmed->uuid64) == GNB_UTC_NATIVE)
+                send_ping_frame(gnb_core, confirmed);
+            gnb_path_unlock(gnb_core->utc_policy);
+        }
+#endif
         //每经过一个时间间隔就检查一次各节点的状态
         int requested = 0;
         if (gnb_core->utc_policy) {

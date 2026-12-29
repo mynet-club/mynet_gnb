@@ -32,18 +32,38 @@ typedef struct _gnb_pf_private_ctx_t {
 
 gnb_pf_t gnb_pf_zip;
 
+/*
+ * core_zone->pf_worker_payload_blocks 槽位划分（共 1 + pf_worker_num 个槽位，每槽位 2 * one_payload_size）：
+ * ┌──────────────────────────────────────────────────────────────────────────────────┐
+ * │ pf_worker_payload_blocks[0]                                                      │
+ * ├────────────────────────┬─────────────────────────────┬───────────────────────────┤
+ * │ 槽位 0 (offset = 0)    │ deflated_payload (1 块)     │ primary_worker 独占       │
+ * │                        │ inflate_payload  (1 块)     │ (pf_worker_ring == NULL)  │
+ * ├────────────────────────┼─────────────────────────────┼───────────────────────────┤
+ * │ 槽位 1 (offset = 2*S)  │ deflated_payload (1 块)     │ pf_worker[0] 独占         │
+ * │                        │ inflate_payload  (1 块)     │ (cur_idx = 0)             │
+ * ├────────────────────────┼─────────────────────────────┼───────────────────────────┤
+ * │ ...                    │ ...                         │ ...                       │
+ * ├────────────────────────┼─────────────────────────────┼───────────────────────────┤
+ * │ 槽位 N (offset = 2*N*S)│ deflated_payload (1 块)     │ pf_worker[N-1] 独占       │
+ * │                        │ inflate_payload  (1 块)     │ (cur_idx = N - 1)         │
+ * └────────────────────────┴─────────────────────────────┴───────────────────────────┘
+ * 其中 S = one_payload_size = ALIGN_UP_8(sizeof(gnb_payload16_t) + payload_block_size)
+ * 依赖 gnb_core.c 先初始化 primary_worker、再初始化 pf_worker_ring 的顺序。
+ */
 static void pf_init_cb(gnb_core_t *gnb_core, gnb_pf_t *pf) {
     int ret;
     gnb_pf_private_ctx_t *ctx = (gnb_pf_private_ctx_t*)gnb_heap_alloc(gnb_core->heap,sizeof(gnb_pf_private_ctx_t));
     ctx->max_deflate_chunk_size = gnb_core->conf->payload_block_size;
     ctx->max_inflate_chunk_size = gnb_core->conf->payload_block_size;
-    if ( 0==gnb_core->conf->pf_worker_num  ) {
+    size_t one_payload_size = ALIGN_UP_8(sizeof(gnb_payload16_t) + gnb_core->conf->payload_block_size);
+    if ( NULL == gnb_core->pf_worker_ring ) {
         ctx->deflated_payload = (gnb_payload16_t *)gnb_core->ctl_block->core_zone->pf_worker_payload_blocks;
     } else {
-        ctx->deflated_payload = (gnb_payload16_t *)(gnb_core->ctl_block->core_zone->pf_worker_payload_blocks + 
-        (sizeof(gnb_payload16_t) + gnb_core->conf->payload_block_size + sizeof(gnb_payload16_t) + gnb_core->conf->payload_block_size ) * (1+gnb_core->pf_worker_ring->cur_idx));
+        ctx->deflated_payload = (gnb_payload16_t *)(gnb_core->ctl_block->core_zone->pf_worker_payload_blocks +
+            one_payload_size * 2u * (1u + gnb_core->pf_worker_ring->cur_idx));
     }
-    ctx->inflate_payload  = (gnb_payload16_t *)((unsigned char *)ctx->deflated_payload + sizeof(gnb_payload16_t) + gnb_core->conf->payload_block_size);
+    ctx->inflate_payload = (gnb_payload16_t *)((unsigned char *)ctx->deflated_payload + one_payload_size);
     ctx->deflate_strm.zalloc = Z_NULL;
     ctx->deflate_strm.zfree  = Z_NULL;
     ctx->deflate_strm.opaque = Z_NULL;
@@ -98,9 +118,6 @@ static int pf_tun_route_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_
     // deflate_chunk_size is new ip_frame_size
     deflate_chunk_size = gnb_core->conf->payload_in_block_size - ctx->deflate_strm.avail_out;
     if ( deflate_chunk_size >= gnb_core->conf->payload_block_size ) {
-        return GNB_PF_ERROR;
-    }
-    if( deflate_chunk_size >= gnb_core->conf->payload_block_size ) {
         return GNB_PF_ERROR;
     }
     if ( GNB_ZIP_AUTO == gnb_core->conf->zip && deflate_chunk_size >= pf_ctx->ip_frame_size ) {
@@ -166,6 +183,14 @@ static int pf_inet_route(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_ct
         return  GNB_PF_ERROR;
     }
     inflate_chunk_size = gnb_core->conf->payload_in_block_size - ctx->inflate_strm.avail_out;
+    // 解压后长度必须满足最小 IPv4/IPv6 首部长度，防止畸形短包传入下游读取残留字节或写入虚拟网卡
+    if ( inflate_chunk_size < sizeof(struct iphdr) ) {
+        return GNB_PF_DROP;
+    }
+    struct iphdr *ip_head = (struct iphdr *)(ctx->inflate_payload->data + frame_header_size);
+    if ( 0x6 == ip_head->version && inflate_chunk_size < sizeof(struct ip6_hdr) ) {
+        return GNB_PF_DROP;
+    }
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "Inflate payload size=%d inflate_chunk_size=%d\n", in_payload_data_len, inflate_chunk_size);
     ctx->inflate_payload->type     = pf_ctx->fwd_payload->type;
     ctx->inflate_payload->sub_type = pf_ctx->fwd_payload->sub_type;
@@ -180,7 +205,12 @@ static int pf_inet_route(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_ct
 }
 
 static void pf_release_cb(gnb_core_t *gnb_core, gnb_pf_t *pf) {
-
+    gnb_pf_private_ctx_t *ctx = (gnb_pf_private_ctx_t *)pf->private_ctx;
+    if ( NULL != ctx ) {
+        deflateEnd(&ctx->deflate_strm);
+        inflateEnd(&ctx->inflate_strm);
+        pf->private_ctx = NULL;
+    }
 }
 
 gnb_pf_t gnb_pf_zip = {

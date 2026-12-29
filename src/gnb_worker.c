@@ -112,8 +112,8 @@ void gnb_worker_wait_worker_started(gnb_core_t *gnb_core, gnb_worker_t *worker) 
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is started!\n", worker->name);
 }
 
-void gnb_worker_wait_worker_stoped(gnb_core_t *gnb_core, gnb_worker_t *worker) {
-    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] stoped...\n", worker->name);
+void gnb_worker_wait_worker_stopped(gnb_core_t *gnb_core, gnb_worker_t *worker) {
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] stopped...\n", worker->name);
 #ifdef __ANDROID__
     gnb_android_worker_wait_stopped(worker);
 #else
@@ -123,7 +123,7 @@ void gnb_worker_wait_worker_stoped(gnb_core_t *gnb_core, gnb_worker_t *worker) {
         }
     } while(1);
 #endif
-    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is stoped!\n", worker->name);
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is stopped!\n", worker->name);
 }
 
 void gnb_worker_sync_time(uint64_t *now_time_sec_ptr, uint64_t *now_time_usec_ptr) {

@@ -121,6 +121,7 @@ static void send_broadcast4(gnb_es_ctx *es_ctx, struct sockaddr_in *src_address_
 
 }
 
+/* 局域网广播发现帧（send_broadcast4）设计上不携带签名，仅校验长度、来源 IP 一致性及本地节点存在性 */
 static void handle_discover_lan_in_frame(gnb_es_ctx *es_ctx, gnb_payload16_t *in_payload, gnb_sockaddress_t *node_addr) {
     gnb_uuid_t in_src_uuid64;
     gnb_node_t *local_node;
@@ -132,6 +133,11 @@ static void handle_discover_lan_in_frame(gnb_es_ctx *es_ctx, gnb_payload16_t *in
     unsigned char payload_buffer[ NODE_PING_FRAME_PAYLOAD_SIZE ];
     struct sockaddr_in udp_sockaddr4;
 
+    if ( GNB_PAYLOAD16_FRAME_SIZE(in_payload) < PAYLOAD_DISCOVER_LAN_IN_FRAME_PAYLOAD_SIZE ) {
+        GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame error payload frame size=%u expected>=%u\n",
+                 (unsigned int)GNB_PAYLOAD16_FRAME_SIZE(in_payload), (unsigned int)PAYLOAD_DISCOVER_LAN_IN_FRAME_PAYLOAD_SIZE);
+        return;
+    }
     if ( GNB_PAYLOAD_TYPE_LAN_DISCOVER != in_payload->type ) {
         GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame error in payload type=%d GNB_PAYLOAD_TYPE_LAN_DISCOVER=%d\n", in_payload->type, GNB_PAYLOAD_TYPE_LAN_DISCOVER);
         return;
@@ -142,6 +148,10 @@ static void handle_discover_lan_in_frame(gnb_es_ctx *es_ctx, gnb_payload16_t *in
         return;
     }
     discover_lan_in_frame = (discover_lan_in_frame_t *)in_payload->data;
+    if ( AF_INET != node_addr->addr_type || 0 != memcmp(&node_addr->addr.in.sin_addr, discover_lan_in_frame->data.src_addr4, 4) ) {
+        GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame error src_addr4 mismatch\n");
+        return;
+    }
     in_src_uuid64 = gnb_ntohll(discover_lan_in_frame->data.src_uuid64);
     GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "handle_discover_lan_in_frame src_node[%llu]\n", in_src_uuid64);
     if ( in_src_uuid64 == local_node->uuid64 ) {
@@ -217,6 +227,9 @@ void gnb_discover_in_lan_ipv4(gnb_es_ctx *es_ctx) {
     } while ((dwRetVal == ERROR_BUFFER_OVERFLOW) && (Iterations < MAX_TRIES));
 
     if (dwRetVal != NO_ERROR) {
+        if ( NULL != pAddresses ) {
+            FREE(pAddresses);
+        }
         return;
     }
 
@@ -234,9 +247,6 @@ void gnb_discover_in_lan_ipv4(gnb_es_ctx *es_ctx) {
         }
         WideCharToMultiByte(CP_ACP,WC_COMPOSITECHECK,pCurrAddresses->Description,-1,description_string,256,NULL,NULL);
         WideCharToMultiByte(CP_ACP,WC_COMPOSITECHECK,pCurrAddresses->FriendlyName,-1,friendlyname_string,256,NULL,NULL);
-        if ( 0==strncmp( description_string, "TAP-Windows Adapter V9", sizeof("TAP-Windows Adapter V9")-1 ) ) {
-            goto next;
-        }
         GNB_LOG1(es_ctx->log, GNB_LOG_ID_ES_DISCOVER_IN_LAN, "IfIndex[%u] Adapter name: [%s] Adapter Description[%s]\n", pCurrAddresses->IfIndex, pCurrAddresses->AdapterName, description_string);
 
         pUnicast = pCurrAddresses->FirstUnicastAddress;
@@ -254,6 +264,9 @@ void gnb_discover_in_lan_ipv4(gnb_es_ctx *es_ctx) {
         }
         next:
         pCurrAddresses = pCurrAddresses->Next;
+    }
+    if ( NULL != pAddresses ) {
+        FREE(pAddresses);
     }
 }
 #endif

@@ -70,13 +70,14 @@ gnb_kv32_t *gnb_kv32_create(gnb_hash32_map_t *hash32_map, u_char *key, uint32_t 
     } else {
         r_value_len = sizeof(void *);
     }
-    gnb_kv32_t *kv = (gnb_kv32_t *)gnb_heap_alloc(hash32_map->heap, sizeof(gnb_kv32_t) + sizeof(gnb_block32_t) + key_len + sizeof(gnb_block32_t) + r_value_len);
+    uint32_t aligned_key_len = ALIGN_UP_8(key_len);
+    gnb_kv32_t *kv = (gnb_kv32_t *)gnb_heap_alloc(hash32_map->heap, sizeof(gnb_kv32_t) + sizeof(gnb_block32_t) + aligned_key_len + sizeof(gnb_block32_t) + r_value_len);
     if ( NULL == kv ) {
         return NULL;
     }
-    void *p = (void *)kv;
-    kv->key   = p + sizeof(gnb_kv32_t);
-    kv->value = p + sizeof(gnb_kv32_t) + sizeof(gnb_block32_t) + key_len;
+    unsigned char *p = (unsigned char *)kv;
+    kv->key   = (gnb_block32_t *)(p + sizeof(gnb_kv32_t));
+    kv->value = (gnb_block32_t *)(p + sizeof(gnb_kv32_t) + sizeof(gnb_block32_t) + aligned_key_len);
     kv->nex = NULL;
     memcpy(kv->key->data, key, key_len);
     kv->key->size = key_len;
@@ -101,8 +102,12 @@ gnb_kv32_t *gnb_hash32_set(gnb_hash32_map_t *hash32_map, u_char *key, uint32_t k
     uint32_t bucket_idx = hashcode % hash32_map->bucket_num;
     gnb_hash32_bucket_t *bucket = hash32_map->buckets[bucket_idx];
     if ( NULL == bucket->kv_chain ) {
-        bucket->kv_chain = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
-        bucket->kv_chain->nex = NULL;
+        kv = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
+        if ( NULL == kv ) {
+            goto finish;
+        }
+        kv->nex = NULL;
+        bucket->kv_chain = kv;
         bucket->chain_len = 1;
         hash32_map->kv_num++;
         goto finish;
@@ -131,7 +136,11 @@ gnb_kv32_t *gnb_hash32_set(gnb_hash32_map_t *hash32_map, u_char *key, uint32_t k
         kv_chain = kv_chain->nex;
     } while (kv_chain);
     if ( NULL == kv ) {
-        pre_kv_chain->nex = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
+        kv = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
+        if ( NULL == kv ) {
+            goto finish;
+        }
+        pre_kv_chain->nex = kv;
         bucket->chain_len++;
         hash32_map->kv_num++;
         goto finish;
@@ -199,7 +208,11 @@ int gnb_hash32_store(gnb_hash32_map_t *hash32_map, u_char *key, uint32_t key_len
     } while (kv_chain);
     //到这里,没有在 bucket 的 kv_chain 里找到对应输入的 key,那么创建一个kv,放在 kv_chain 的尾部
     if ( NULL == kv ) {
-        pre_kv_chain->nex = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
+        kv = gnb_kv32_create(hash32_map, key, key_len, value, value_len);
+        if ( NULL == kv ) {
+            return -1;
+        }
+        pre_kv_chain->nex = kv;
         bucket->chain_len++;
         hash32_map->kv_num++;
         goto finish;

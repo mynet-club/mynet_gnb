@@ -98,7 +98,6 @@ typedef struct _gnb_core_wintun_ctx_t {
     HMODULE drv_module;
     WINTUN_ADAPTER_HANDLE adapter_handle;
     WINTUN_SESSION_HANDLE session;
-    HANDLE hQuitEvent;
     HANDLE hReadEvent;
     int skip_if_script;
 } gnb_core_wintun_ctx_t;
@@ -110,36 +109,25 @@ static int release_tun_wintun(gnb_core_t *gnb_core);
 #define MAX_KEY_LENGTH 255
 
 int init_tun_wintun(gnb_core_t *gnb_core) {
-    gnb_core_wintun_ctx_t *tun_wintun_ctx = (gnb_core_wintun_ctx_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_core_wintun_ctx_t));
-    memset(tun_wintun_ctx, 0, sizeof(gnb_core_wintun_ctx_t));
-    tun_wintun_ctx->skip_if_script = 0;
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Note:gnb_drv_wintun.c is a Third party module; technical support: https://www.github.com/wuqiong\n");
 
     HMODULE module = InitializeWintun(gnb_core);
-
-    if(NULL == module) {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "InitializeWintun  failed!\n");
-        WintunDeleteDriver();
+    if ( NULL == module ) {
+        GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "InitializeWintun failed! Please ensure wintun.dll is available.\n");
         return -1;
     }
-    GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "InitializeWintun  success...\n");
+    GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "InitializeWintun success...\n");
 
-    HANDLE quit_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!quit_event)
-    {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Failed to create quitevent!\n");
-        WintunDeleteDriver();
-        return -2;
-    }
-    tun_wintun_ctx->hQuitEvent = quit_event;
+    gnb_core_wintun_ctx_t *tun_wintun_ctx = (gnb_core_wintun_ctx_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_core_wintun_ctx_t));
+    memset(tun_wintun_ctx, 0, sizeof(gnb_core_wintun_ctx_t));
+    tun_wintun_ctx->skip_if_script = 0;
     tun_wintun_ctx->drv_module = module;
     gnb_core->platform_ctx = tun_wintun_ctx;
     snprintf(tun_wintun_ctx->if_name, PATH_MAX, "%s", "P2PNet");
-    if ( tun_wintun_ctx->if_name && 0 != strncmp(gnb_core->ifname,tun_wintun_ctx->if_name,256) ) {
+    if ( 0 != strncmp(gnb_core->ifname, tun_wintun_ctx->if_name, 256) ) {
         snprintf(gnb_core->ifname, 256, "%s", tun_wintun_ctx->if_name);
     }
-    if(gnb_core->if_device_string!=NULL)
-    {
+    if ( NULL != gnb_core->if_device_string ) {
         snprintf(gnb_core->if_device_string, 256, "%s", "P2PNet Device");
     }
     return 0;
@@ -156,16 +144,6 @@ static void if_up(gnb_core_t *gnb_core) {
 static void if_down(gnb_core_t *gnb_core) {
 }
 
-static int ntod(uint32_t mask) {
-    int i, n = 0;
-    int bits = sizeof(uint32_t) * 8;
-    for (i = bits - 1; i >= 0; i--) {
-        if (mask & (0x01 << i))
-            n++;
-    }
-    return n;
-}
-
 static int set_addr4(gnb_core_t *gnb_core) {
     gnb_core_wintun_ctx_t *tun_wintun_ctx = gnb_core->platform_ctx;
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
@@ -175,10 +153,12 @@ static int set_addr4(gnb_core_t *gnb_core) {
     DWORD lastError = 0;
     SOCKADDR_IN localAddress;
     MIB_UNICASTIPADDRESS_ROW ipRow;
+    int prefix_len;
     InitializeUnicastIpAddressEntry( &ipRow );
     WintunGetAdapterLUID(tun_wintun_ctx->adapter_handle, &ipRow.InterfaceLuid);
     ipRow.Address.si_family  = AF_INET;
-    ipRow.OnLinkPrefixLength = (UINT8)ntod( gnb_core->local_node->tun_netmask_addr4.s_addr );
+    prefix_len = gnb_netmask_to_prefix_len(gnb_core->local_node->tun_netmask_addr4.s_addr);
+    ipRow.OnLinkPrefixLength = (UINT8)(prefix_len >= 0 ? prefix_len : 24);
     memcpy(&ipRow.Address.Ipv4.sin_addr,&gnb_core->local_node->tun_addr4,4);
     status = DeleteUnicastIpAddressEntry(&ipRow);
     status = CreateUnicastIpAddressEntry(&ipRow);
@@ -236,9 +216,11 @@ static int open_tun_wintun(gnb_core_t *gnb_core) {
     struct in_addr addr4 = gnb_core->local_node->tun_addr4;
     GUID Guid = { 0xdeadbabe, 0xcafe, 0xbeef, { 0x01, 0x23, 0x45, 0x67, addr4.S_un.S_un_b.s_b1, addr4.S_un.S_un_b.s_b2, addr4.S_un.S_un_b.s_b3, addr4.S_un.S_un_b.s_b4 } };
     //WINTUN_ADAPTER_HANDLE Adapter = WintunCreateAdapter(tun_wintun_ctx->tap_file_name, tun_wintun_ctx->if_name, &Guid);
-    const size_t cSize = strlen(tun_wintun_ctx->if_name) + 1;
-    wchar_t w_if_name[cSize];
-    mbstowcs (w_if_name, tun_wintun_ctx->if_name, cSize);
+    wchar_t w_if_name[MAX_ADAPTER_NAME];
+    if ( 0 == MultiByteToWideChar(CP_UTF8, 0, tun_wintun_ctx->if_name, -1, w_if_name, MAX_ADAPTER_NAME) ) {
+        GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "open_tun_wintun MultiByteToWideChar failed: %lu\n", (unsigned long)GetLastError());
+        return -2;
+    }
     WINTUN_ADAPTER_HANDLE Adapter = NULL;
     int try_count = 2;
     while (NULL == Adapter && try_count > 0)
@@ -291,53 +273,52 @@ static int open_tun_wintun(gnb_core_t *gnb_core) {
     return 0;
 }
 
+HANDLE gnb_wintun_get_read_event(gnb_core_t *gnb_core) {
+    gnb_core_wintun_ctx_t *tun_wintun_ctx = (gnb_core_wintun_ctx_t *)gnb_core->platform_ctx;
+    if ( NULL == tun_wintun_ctx || NULL == tun_wintun_ctx->session ) {
+        return NULL;
+    }
+    return tun_wintun_ctx->hReadEvent;
+}
+
+/* 非阻塞单次取包：供 gnb_primary_worker 统一事件循环（WSAWaitForMultipleEvents）驱动
+ * 返回值: >0 收到字节数; 0 环形缓冲已空 (ERROR_NO_MORE_ITEMS); -1 会话异常 (如 ERROR_HANDLE_EOF) */
 static int read_tun_wintun(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
-    gnb_core_wintun_ctx_t *tun_wintun_ctx = gnb_core->platform_ctx;
-    WINTUN_SESSION_HANDLE session = (WINTUN_SESSION_HANDLE)tun_wintun_ctx->session;
-    HANDLE WaitHandles[] = { tun_wintun_ctx->hReadEvent, tun_wintun_ctx->hQuitEvent };
-    DWORD packet_size;
-	//2026-08-27 这两层 switch-case 嵌套 是 Tencent codebuddy 建议改成这样的
-	BYTE *packet = WintunReceivePacket(session, &packet_size);
-	if(NULL != packet){
-		size_t real_size = (packet_size > buf_size)?buf_size:packet_size;
-		memcpy(buf, packet, real_size);
-		WintunReleaseReceivePacket(session, packet);
-		GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "read_tun_wintun bufsize:%d, real WintunReceivePacket size:%d!\n", buf_size,  packet_size);
-		return real_size;
-	} else {
-		DWORD LastError  = GetLastError();
-		switch (LastError )
-		{
-			case ERROR_NO_MORE_ITEMS:
-				GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "read_tun_wintun Packet read ERROR_NO_MORE_ITEMS:%ld!\n", LastError);
-				switch (WaitForMultipleObjects(_countof(WaitHandles), WaitHandles, FALSE, 50)) {
-					case WAIT_OBJECT_0:     // hReadEvent：有包，循环内重读
-					case WAIT_OBJECT_0 + 1: // hQuitEvent：应退出
-						return ERROR_SUCCESS;
-					default:                // WAIT_TIMEOUT 等：直接返回，循环检查退出标志
-						return 0;
-				}
-			default:
-				GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "read_tun_wintun Packet read failed:%ld!\n", LastError);
-				return LastError;
-		}
-	}
-    return ERROR_SUCCESS;
+    gnb_core_wintun_ctx_t *tun_wintun_ctx = (gnb_core_wintun_ctx_t *)gnb_core->platform_ctx;
+    if ( NULL == tun_wintun_ctx || NULL == tun_wintun_ctx->session ) {
+        return -1;
+    }
+    WINTUN_SESSION_HANDLE session = tun_wintun_ctx->session;
+    DWORD packet_size = 0;
+    BYTE *packet = WintunReceivePacket(session, &packet_size);
+    if ( NULL != packet ) {
+        size_t real_size = (packet_size > buf_size) ? buf_size : packet_size;
+        memcpy(buf, packet, real_size);
+        WintunReleaseReceivePacket(session, packet);
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "read_tun_wintun bufsize:%u, real WintunReceivePacket size:%lu\n", (unsigned int)buf_size, (unsigned long)packet_size);
+        return (int)real_size;
+    }
+    DWORD last_error = GetLastError();
+    if ( ERROR_NO_MORE_ITEMS == last_error ) {
+        return 0;
+    }
+    GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "read_tun_wintun Packet read failed:%lu\n", (unsigned long)last_error);
+    return -1;
 }
 
 static int write_tun_wintun(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     gnb_core_wintun_ctx_t *tun_wintun_ctx = gnb_core->platform_ctx;
     WINTUN_SESSION_HANDLE session = (WINTUN_SESSION_HANDLE)tun_wintun_ctx->session;
     BYTE *Packet = WintunAllocateSendPacket(session, buf_size);
-    memcpy(Packet, buf, buf_size);
-    DWORD LastError = GetLastError();
     if (NULL != Packet)
     {
+        memcpy(Packet, buf, buf_size);
         WintunSendPacket(session, Packet);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "write_tun_wintun WintunAllocateSendPacket size:%d!\n", buf_size);
         return 0;
     }
-    else if (LastError != ERROR_BUFFER_OVERFLOW)
+    DWORD LastError = GetLastError();
+    if (LastError != ERROR_BUFFER_OVERFLOW)
     {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "write_tun_wintun WintunAllocateSendPacket size:%d, Packet write failed!\n", buf_size);
         return 0;
@@ -350,32 +331,26 @@ static int write_tun_wintun(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
 
 static int close_tun_wintun(gnb_core_t *gnb_core) {
     gnb_core_wintun_ctx_t *tun_wintun_ctx = gnb_core->platform_ctx;
+    if ( NULL == tun_wintun_ctx ) {
+        return 0;
+    }
     if ( !tun_wintun_ctx->skip_if_script ) {
         if_down(gnb_core);
     }
-    if(NULL != tun_wintun_ctx->hReadEvent)
-    {
-        SetEvent(tun_wintun_ctx->hReadEvent);
-        tun_wintun_ctx->hReadEvent = NULL;
-    }
-    if(NULL != tun_wintun_ctx->hQuitEvent)
-    {
-        SetEvent(tun_wintun_ctx->hQuitEvent);
-        tun_wintun_ctx->hQuitEvent = NULL;
-    }
-    if(NULL != tun_wintun_ctx->session)
-    {
+    // hReadEvent 由 WinTun 会话内部管理，无需手工 SetEvent
+    tun_wintun_ctx->hReadEvent = NULL;
+    if ( NULL != tun_wintun_ctx->session ) {
         WintunEndSession(tun_wintun_ctx->session);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Close Tun, WintunEndSession!\n");
         tun_wintun_ctx->session = NULL;
     }
-    if(NULL != tun_wintun_ctx->adapter_handle)
-    {
+    if ( NULL != tun_wintun_ctx->adapter_handle ) {
         WintunCloseAdapter(tun_wintun_ctx->adapter_handle);
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_CORE, "Close Tun, WintunCloseAdapter!\n");
         tun_wintun_ctx->adapter_handle = NULL;
     }
-    return release_tun_wintun(gnb_core);
+    // release_tun_wintun 交由 gnb_core_release 通过 drv->release_tun 统一调用
+    return 0;
 }
 
 static int release_tun_wintun(gnb_core_t *gnb_core){

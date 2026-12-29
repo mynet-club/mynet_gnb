@@ -28,41 +28,103 @@ gnb_arg_list_t *gnb_arg_list_init(gnb_heap_t *heap, uint32_t size) {
 }
 
 int gnb_arg_append(gnb_arg_list_t *arg_list, const char *arg) {
-    if ( arg_list->argc >= arg_list->size ) {
+    size_t arg_len;
+    size_t used_len;
+
+    if ( NULL == arg_list || NULL == arg || arg_list->argc < 0 || (uint32_t)arg_list->argc >= arg_list->size ) {
+        return -1;
+    }
+    if ( arg_list->data_prt < arg_list->data ) {
+        return -1;
+    }
+    arg_len  = strlen(arg);
+    used_len = (size_t)(arg_list->data_prt - arg_list->data);
+    /* data[GNB_ARG_STRING_MAX_SIZE] 之后紧邻成员 data_prt，必须确保剩余空间足以容纳 arg + '\0' */
+    if ( used_len >= GNB_ARG_STRING_MAX_SIZE || arg_len + 1 > GNB_ARG_STRING_MAX_SIZE - used_len ) {
         return -1;
     }
     arg_list->argv[arg_list->argc] = arg_list->data_prt;
-    while ( arg_list->data_prt < (arg_list->data+GNB_ARG_STRING_MAX_SIZE-1) ) {
-        if ('\0' == *arg) {
-            break;
-        }
-        *(arg_list->data_prt++) = *(arg++);
-    }
-    *(arg_list->data_prt++) = '\0';
+    memcpy(arg_list->data_prt, arg, arg_len + 1);
+    arg_list->data_prt += (arg_len + 1);
     arg_list->argc++;
     return 0;
 }
 
+/* 按 Windows CommandLineToArgvW / 通用命令行规则拼接参数：
+ * 对空串或含空格、制表符、双引号的参数包裹双引号，并对内部双引号及闭合引号前的连续反斜杠翻倍转义，
+ * 避免含空格路径或尾随反斜杠路径（如 "C:\Users\John Doe\Temp\"）在 CreateProcessW 下被错误拆断。 */
 int gnb_arg_list_to_string(gnb_arg_list_t *arg_list, char *string, uint32_t string_len) {
     int i;
-    size_t argv_len;
-    char *p = string;
-    size_t copied_len = 0;
-    for ( i=0; i < arg_list->argc; i++ ) {
-        argv_len = strlen( arg_list->argv[i] );
-        if ( (copied_len + argv_len + 1) > string_len ) {
-            break;
-        }
-        strncpy(p, arg_list->argv[i], string_len-copied_len);
-        p += argv_len;
-        *p = ' ';
-        p += 1;
-        copied_len += (argv_len+1);
-    }
-    if ( p == string ) {
+    size_t off = 0;
+
+    if ( NULL == arg_list || NULL == string || 0 == string_len || arg_list->argc <= 0 ) {
         return -1;
     }
-    *(p-1) = '\0';
+    for ( i = 0; i < arg_list->argc; i++ ) {
+        const char *a = arg_list->argv[i];
+        int need_quote;
+        const char *p;
+
+        if ( NULL == a ) {
+            return -1;
+        }
+        need_quote = ('\0' == a[0] || NULL != strpbrk(a, " \t\"")) ? 1 : 0;
+
+        if ( i > 0 ) {
+            if ( off + 1 >= string_len ) {
+                return -1;
+            }
+            string[off++] = ' ';
+        }
+        if ( !need_quote ) {
+            size_t alen = strlen(a);
+            if ( off + alen >= string_len ) {
+                return -1;
+            }
+            memcpy(string + off, a, alen);
+            off += alen;
+        } else {
+            size_t bs_count = 0;
+            if ( off + 2 >= string_len ) {
+                return -1;
+            }
+            string[off++] = '"';
+            for ( p = a; '\0' != *p; p++ ) {
+                if ( '\\' == *p ) {
+                    bs_count++;
+                } else if ( '"' == *p ) {
+                    /* 内部双引号前的连续反斜杠需翻倍，再加 1 个反斜杠转义双引号 */
+                    if ( off + bs_count * 2 + 2 >= string_len ) {
+                        return -1;
+                    }
+                    memset(string + off, '\\', bs_count * 2 + 1);
+                    off += bs_count * 2 + 1;
+                    string[off++] = '"';
+                    bs_count = 0;
+                } else {
+                    if ( off + bs_count + 1 >= string_len ) {
+                        return -1;
+                    }
+                    if ( bs_count > 0 ) {
+                        memset(string + off, '\\', bs_count);
+                        off += bs_count;
+                        bs_count = 0;
+                    }
+                    string[off++] = *p;
+                }
+            }
+            /* 闭合双引号前的末尾反斜杠需翻倍，防止将闭合双引号转义 */
+            if ( off + bs_count * 2 + 1 >= string_len ) {
+                return -1;
+            }
+            if ( bs_count > 0 ) {
+                memset(string + off, '\\', bs_count * 2);
+                off += bs_count * 2;
+            }
+            string[off++] = '"';
+        }
+    }
+    string[off] = '\0';
     return 0;
 }
 
@@ -96,9 +158,10 @@ gnb_arg_list_t *gnb_arg_string_to_list(gnb_heap_t *heap,char *string, uint32_t s
                 goto next;
             }
             if ( ARG_STRING == status && ( SINGLE_QUOTES_SEPARATOR == separator || DOUBLE_QUOTES_SEPARATOR == separator ) ) {
-                *arg_p = *p;
-                arg_p++;
-                status = ARG_SEPARATOR;
+                if ( (size_t)(arg_p - arg) < GNB_ARG_MAX_SIZE - 1 ) {
+                    *arg_p = *p;
+                    arg_p++;
+                }
                 goto next;
             }
         }
@@ -117,15 +180,34 @@ gnb_arg_list_t *gnb_arg_string_to_list(gnb_heap_t *heap,char *string, uint32_t s
                 goto next;
             }
         }
+        if ( '"' == *p ) {
+            if ( SPACE_SEPARATOR == separator ) {
+                separator = DOUBLE_QUOTES_SEPARATOR;
+                status = ARG_STRING;
+                goto next;
+            }
+            if ( ARG_STRING == status && DOUBLE_QUOTES_SEPARATOR == separator ) {
+                *arg_p = '\0';
+                gnb_arg_append(arg_list,arg);
+                arg_p = arg;
+                separator = SPACE_SEPARATOR;
+                status    = ARG_SEPARATOR;
+                goto next;
+            }
+        }
         if ( ' ' != *p && SPACE_SEPARATOR == separator ) {
             status = ARG_STRING;
-            *arg_p = *p;
-            arg_p++;
+            if ( (size_t)(arg_p - arg) < GNB_ARG_MAX_SIZE - 1 ) {
+                *arg_p = *p;
+                arg_p++;
+            }
             goto next;
         } else if ( SPACE_SEPARATOR != separator ) {
             status = ARG_STRING;
-            *arg_p = *p;
-            arg_p++;
+            if ( (size_t)(arg_p - arg) < GNB_ARG_MAX_SIZE - 1 ) {
+                *arg_p = *p;
+                arg_p++;
+            }
             goto next;
         }
 
@@ -137,5 +219,6 @@ next:
         *arg_p = '\0';
         gnb_arg_append(arg_list,arg);
     }
+    gnb_heap_free(heap, arg);
     return arg_list;
 }

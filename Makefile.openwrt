@@ -34,6 +34,16 @@ $(GNB_CTL): $(GNB_CTL_OBJS)
 $(GNB): $(GNB_OBJS) $(GNB_CORE_OBJS) $(GNB_PF_OBJS) $(CRYPTO_OBJS)
 	$(CC) -o $(GNB) $(GNB_OBJS) $(GNB_CORE_OBJS) $(GNB_PF_OBJS) $(CRYPTO_OBJS) $(GNB_LDFLAGS) -lz -pthread
 
+# Generate one cohort per invocation, even on incremental builds.
+GNB_SUITE_ID := $(shell cat /proc/sys/kernel/random/uuid)
+ifeq ($(strip $(GNB_SUITE_ID)),)
+$(error cannot allocate OpenWrt suite ID)
+endif
+.PHONY: refresh-suite
+src/cli/gnb.o src/cli/gnb_es.o src/cli/gnb_ctl.o src/cli/gnb_crypto.o: refresh-suite
+src/cli/%.o: src/cli/%.c
+	$(CC) $(GNB_CFLAGS) -DGNB_SUITE_ID='"$(GNB_SUITE_ID)"' -DGNB_SUITE_ROLE='"$*"' -c -o $@ $<
+
 %.o:%.c
 	$(CC) $(GNB_CFLAGS) -c -o $@ $<
 

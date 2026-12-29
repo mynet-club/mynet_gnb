@@ -13,12 +13,13 @@ make upstream-diff
 
 缺文件时默认中止。核对作者确实删除了这些文件后才加 `ALLOW_DELETE=1` 重试。缺核心目录、链接、危险路径、历史树回退或疑似混入产品代码时拒绝导入。ZIP 没有 Git 父提交，脚本无法判断一个未见过的包是否来自早期分叉。先检查来源，特别是第一次从正式线转入私下开发包时。不要把补丁包当完整快照。
 
-## 双线集成
+## 1.7.0-beta 集成
 
-执行前核对工作树与发行锁。详见 [MynetGNB 首版与双线维护规划](../../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。下列跟踪关系只决定 GNB 代码基线。受管 1.7.0 双线均要求 Probe，独立开源 MynetGNB 不编入 Probe。
+执行前核对工作树与发行锁。详见 [MynetGNB 首版与双线维护规划](../../mynet_ctl/docs/knowledge-base/spec/mynetgnb-release-plan.md)。下列跟踪关系只决定 GNB 代码基线。受管 1.7.0 要求 Probe，独立开源 MynetGNB 不编入 Probe。
 
 - **Beta 跟踪作者 Dev**。导入只更新纯源码 `vendor/dev`。用上次确认的 Beta 集成提交与新快照预演，保留提交级差异和冲突处理。旧脚本默认以 main 为起点，`make upstream-diff` 的默认输出只能作参考。禁止把 Dev 集成分支快进到 Stable 主线。
-- **Stable 跟踪作者正式 Release**。唯一例外为受管 1.7.0.1 内部过渡候选，基于固定的 12 月 25 日 Dev，1.6.9 仅作历史回滚。记录正式发布证据、标签解析值或正式源码包摘要。开发快照和正式版即使同名同树也需独立固定来源、集成与验收。只逐项移植本方必要改动，不把整个 Beta 合入 Stable。
+- **当前只在 `beta/1.7.0` 迭代**。使用 `mynet_gnb_integration`。并行开发树 `mynet_gnb_beta` 和 `main` 不提供发行输入。已归档的 1.7.0.1 不再具有候选资格。
+- **作者 1.7.0 Release 到达后**，记录正式标签、提交与来源摘要，合入正式源码并审查与 Dev 的差异。独立构建、完成跨平台、混组、升级与回滚验证后，再冻结 Stable 1.7.0，随后创建 1.7.1-beta。不得将旧 Beta 包换标签。
 
 ```sh
 # 获取作者公开主线，与开发快照做只读差异比较。此入口不取正式标签。
@@ -47,3 +48,49 @@ git rev-parse 'd23ddd0^{tree}'
 将来按版本交付源码补丁时，基准应固定为作者允许分发的精确提交。若两个补丁需要同一处挂接，先单独维护最小公共适配，再让 Proxy 和 UTC 分别依赖它。每个独立补丁包都应附带它需要的公共适配及应用顺序，组合安装只应用一次。对授权、租约和受管历史的检查必须随 UTC 完整保留。安装 UTC 的环境不能通过移除模块自动回退到原生转发。
 
 验收需从干净的对应上游树分别验证原版、仅 Proxy、仅 UTC、两者共存，逐组检查应用、构建、实际功能和回退。UTC 的 GNB 补丁还要注明配套端点及控制面版本。上述四组验证和独立导出尚未实现。私下开发快照的分发范围须与作者核对。
+
+## 前一版 Dev 尚未合入 main 时继续同步
+
+在已验证的上一版 integration/opengnb-<作者提交前12位> 干净工作树执行。先核对作者包完整性和上一版提交。保留独立分支，不在 vendor/dev 上做产品适配。
+
+```sh
+previous=$(git branch --show-current)
+make upstream-import FILE="$HOME/Downloads/opengnb.zip"
+make upstream-diff FROM_INTEGRATION=1
+# 看完预演再继续。确认确有新快照，且冲突范围符合预期。
+make upstream-merge FROM_INTEGRATION=1
+# 逐处核对冲突与自动合并的调用点，解决后 git add 对应文件。
+make upstream-verify
+# 验证通过且仍有 MERGE_HEAD 时提交，保留两位父提交。
+git commit --no-edit
+git merge-base HEAD vendor/dev
+```
+
+显式指定 FROM_INTEGRATION=1 时从当前集成分支另建新版分支，核对共同祖先与上次分支名。默认入口仍以 main 为准。此次增量不包含 main 后来的独立提交，正式回主线前另行核对。中止未提交合并可执行 `git merge --abort` 和 `git switch "$previous"`。预演没有新提交时直接结束。
+
+### 首次融合记录
+
+作者 db5c54b，集成分支 integration/opengnb-db5c54bf4055，合并提交 4ae0a4d。可用 `git show --remerge-diff 4ae0a4d` 回看冲突处理。Git 本机已记录本次冲突解法，未开启全局自动套用。后续以合并历史为准。
+
+- 采用作者 CIDR 选路，未命中才进入已有 Proxy 选择。保留实际 TTL 长度拷贝。Windows 采用 Wintun 事件循环，Android 继续走独立 poll 和停止唤醒。保留扩展启停和受管热重启约束。
+- 统一转发和 UR0 按新版互斥。原生来源验证上一跳 IP，受管来源匹配有效策略的端点和端口。两者共用单次入口策略判断，受管流量不写入原生回程中继。未改变中继出口的目标策略。未增加旧探测帧兼容。作者配置向导中 9 处行尾双空格改用显式 Markdown 换行标记。
+- 快查用 `make -C tests check-forwarding`。完整验证还使用历史 Proxy 用例直接编译当前源码，和原有历史补丁重放分别验证。macOS 强制重建用 `make -B -j4 -f Makefile.Darwin all`，再核对 `./gnb --version`。平台实机和新旧混组要单独验证。
+- 首次归档的准备工具单独保存在 maintenance/dev-20261225，限定 25 日原包摘要。不得用于补齐未知版本的缺失文件。产品发行锁未随融合变更。
+
+### 将 main 的单项产品修复同步到当前 Dev
+
+从已验证的 Dev 提交新建临时分支。先检查目标提交的依赖和改动范围。此流程用于同一作者快照上的产品修复，保持 vendor/dev 和 main 不动。
+
+```sh
+# dev 是当前 integration 分支名，base 是已验收的 Dev 提交，fix 是待同步的 main 提交
+git merge-base --is-ancestor "$dev" "$base" &&
+git merge-base --is-ancestor "$fix" main &&
+git switch -c "sync/$fix" "$base" &&
+git cherry-pick -x "$fix"
+```
+
+发生冲突时逐块保留已有测试、追加新目标，核对后执行 `git cherry-pick --continue`。放弃本次摘取可用 `git cherry-pick --abort`。用 `git diff "$base" HEAD --stat` 核对增量。对预期原样导入的文件，用 `git diff --exit-code "$fix" HEAD -- 文件路径` 验证。
+
+Proxy 修复先跑 `make -C tests check-proxy`，再跑 `make -C tests check-extension-matrix` 和 `make upstream-verify`。宿主复验见 [平台与宿主复验](extension-boundaries.md#平台与宿主复验)。工作树干净且回归通过后，在临时分支记录 `tip=$(git rev-parse HEAD)`，执行 `git switch "$dev" && git merge --ff-only "$tip"`。无法快进时重新核对集成基线。
+
+首次记录：以 ae3b269 为基线摘取 2949608，得到 f22832c。冲突仅涉及 tests/Makefile 的测试清单及构建规则。Proxy 实现和多出口测试与来源提交一致。GCC 对原有组名拷贝的截断警告仅在多出口测试的产品对象上保留为警告，测试本身仍启用 -Werror。

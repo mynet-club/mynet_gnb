@@ -60,7 +60,7 @@ static void gnb_setup_env(gnb_core_t *gnb_core) {
     snprintf(env_value_string, 64, "%d", gnb_core->conf->mtu);
     gnb_set_env("GNB_MTU", env_value_string);
     gnb_set_env("GNB_TUN_IPV6", gnb_in6_addr_str(&gnb_core->local_node->tun_ipv6_addr,address_string1,gnb_core->conf->addr_secure));
-    gnb_set_env("GNB_TUN_IPV4", gnb_in6_addr_str(&gnb_core->local_node->tun_addr4,address_string1,gnb_core->conf->addr_secure));
+    gnb_set_env("GNB_TUN_IPV4", gnb_in4_addr_str(&gnb_core->local_node->tun_addr4,address_string1,gnb_core->conf->addr_secure));
 }
 
 static void ctl_block_create(gnb_core_t *gnb_core, gnb_conf_t *conf) {
@@ -135,10 +135,19 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
     gnb_heap_t *heap = gnb_heap_create(conf->max_heap_fragment);
     gnb_core = gnb_heap_alloc(heap, sizeof(gnb_core_t));
     memset(gnb_core, 0, sizeof(gnb_core_t));
+    int sock_idx;
+    gnb_core->tun_fd = -1;
+    for ( sock_idx = 0; sock_idx < GNB_MAX_UDP6_SOCKET_NUM; sock_idx++ ) {
+        gnb_core->udp_ipv6_sockets[sock_idx] = -1;
+    }
+    for ( sock_idx = 0; sock_idx < GNB_MAX_UDP4_SOCKET_NUM; sock_idx++ ) {
+        gnb_core->udp_ipv4_sockets[sock_idx] = -1;
+    }
     if (gnb_extensions_attach(gnb_core, conf)) {
         gnb_heap_free(heap, gnb_core); gnb_heap_release(heap); return NULL;
     }
     gnb_core->heap = heap;
+    gnb_ext_probe_init(gnb_core, conf->conf_dir);
     gnb_core->heap_lru32 = gnb_heap_create(conf->index_service_lru_size + 128);
     ctl_block_create(gnb_core, conf);
     gnb_core->conf = &gnb_core->ctl_block->conf_zone->conf_st;
@@ -160,10 +169,8 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
     gnb_core->uuid_node_map   = gnb_hash32_create(gnb_core->heap, 1024); //以节点的uuid64作为key的 node 表
     gnb_core->ipv4_node_map   = gnb_hash32_create(gnb_core->heap, 1024);
 
-    //以节点的subnet(uint32)作为key的 node ring 表
-    gnb_core->subneta_node_ring_map = gnb_hash32_create(gnb_core->heap, 1024);
-    gnb_core->subnetb_node_ring_map = gnb_hash32_create(gnb_core->heap, 1024);
-    gnb_core->subnetc_node_ring_map = gnb_hash32_create(gnb_core->heap, 1024);
+    // cidr_route_table_list 在 load_route_config / setup_node_route 解析完成后按非空前缀数精确分配提交
+    gnb_core->cidr_route_table_list = NULL;
 
     int64_t now_sec = gnb_timestamp_sec();
     gnb_update_time_seed(gnb_core, now_sec);
@@ -216,8 +223,8 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
                 gnb_core->conf->detect_log_level         = 3;
             }
         }
-        gnb_config_lite(gnb_core);
         setup_log_ctx(gnb_core->conf, gnb_core->log);
+        gnb_config_lite(gnb_core);
     }
     gnb_log_file_open_rotate(gnb_core->log, 0);
     gnb_log_udp_open(gnb_core->log);
@@ -257,18 +264,20 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
 #endif
 
 #if defined(_WIN32)
-    if ( GNB_IF_DRV_TYPE_TAP_WINDOWS == conf->if_drv ) {
-        gnb_core->drv = &gnb_tun_drv_win32;
-    } else if ( GNB_IF_DRV_TYPE_TAP_WINTUN == conf->if_drv ) {
+    if ( GNB_IF_DRV_TYPE_WINTUN == conf->if_drv || GNB_IF_DRV_TYPE_DEFAULT == conf->if_drv ) {
         gnb_core->drv = &gnb_tun_drv_wintun;
     } else {
-        gnb_core->drv = &gnb_tun_drv_wintun;
+        GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "unsupported if_drv [%u]\n", conf->if_drv);
+        return NULL;
     }
 #endif
 
     gnb_pf_status_strings_init();
     if ( gnb_core->conf->activate_tun ) {
-        gnb_core->drv->init_tun(gnb_core);
+        if ( 0 != gnb_core->drv->init_tun(gnb_core) ) {
+            GNB_ERROR1(gnb_core->log, GNB_LOG_ID_CORE, "init_tun failed\n");
+            return NULL;
+        }
     }
     if ( gnb_core->conf->activate_node_worker ) {
         gnb_core->node_worker = gnb_worker_init("gnb_node_worker", gnb_core);
@@ -290,6 +299,11 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
             gnb_core->index_service_worker  = gnb_worker_init("gnb_index_service_worker", gnb_core);            
         }
     }
+    /* 注意初始化顺序不可颠倒：
+     * 先初始化 primary_worker，此时 gnb_core->pf_worker_ring == NULL，
+     * gnb_pf_zip.c 据此将共享内存 pf_worker_payload_blocks 槽位 0 分配给 primary_worker；
+     * 随后再创建 pf_worker_ring 并初始化 pf_worker[0..N-1]，依次独占槽位 1..N。 */
+    gnb_core->primary_worker = gnb_worker_init("gnb_primary_worker", gnb_core);
     if ( gnb_core->conf->pf_worker_num > 0 ) {
         gnb_core->pf_worker_ring = (gnb_worker_ring_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_worker_ring_t) + sizeof(gnb_worker_t)*gnb_core->conf->pf_worker_num);
         gnb_core->pf_worker_ring->size = gnb_core->conf->pf_worker_num;
@@ -301,7 +315,6 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
         gnb_core->pf_worker_ring = (gnb_worker_ring_t *)gnb_heap_alloc(gnb_core->heap, sizeof(gnb_worker_ring_t) );
         gnb_core->pf_worker_ring->size = 0;
     }
-    gnb_core->primary_worker = gnb_worker_init("gnb_primary_worker", gnb_core);
     if ( GNB_CORE_RESTORE == gnb_core->conf->restore ) {
         //Add Log ... ...
         goto finish;
@@ -349,7 +362,16 @@ gnb_core_t* gnb_core_index_service_create(gnb_conf_t *conf) {
     gnb_heap_t *heap = gnb_heap_create(conf->max_heap_fragment);
     gnb_core = gnb_heap_alloc(heap, sizeof(gnb_core_t));
     memset(gnb_core, 0, sizeof(gnb_core_t));
+    int sock_idx;
+    gnb_core->tun_fd = -1;
+    for ( sock_idx = 0; sock_idx < GNB_MAX_UDP6_SOCKET_NUM; sock_idx++ ) {
+        gnb_core->udp_ipv6_sockets[sock_idx] = -1;
+    }
+    for ( sock_idx = 0; sock_idx < GNB_MAX_UDP4_SOCKET_NUM; sock_idx++ ) {
+        gnb_core->udp_ipv4_sockets[sock_idx] = -1;
+    }
     gnb_core->heap = heap;
+    gnb_ext_probe_init(gnb_core, conf->conf_dir);
     gnb_core->heap_lru32 = gnb_heap_create(conf->index_service_lru_size + 128);
     ctl_block_create(gnb_core, conf);
     gnb_core->conf = &gnb_core->ctl_block->conf_zone->conf_st;
@@ -395,8 +417,8 @@ gnb_core_t* gnb_core_index_service_create(gnb_conf_t *conf) {
     snprintf(gnb_core->ifname,256,"%s", gnb_core->conf->ifname);
     gnb_core->tun_payload0  = (gnb_payload16_t *)gnb_core->ctl_block->core_zone->tun_payload_block;
     gnb_core->inet_payload0 = (gnb_payload16_t *)gnb_core->ctl_block->core_zone->inet_payload_block;
-    gnb_core->tun_payload  = gnb_core->tun_payload0  + GNB_PAYLOAD_BUFFER_PADDING_SIZE;
-    gnb_core->inet_payload = gnb_core->inet_payload0 + GNB_PAYLOAD_BUFFER_PADDING_SIZE;
+    gnb_core->tun_payload   = (void *)gnb_core->tun_payload0  + GNB_PAYLOAD_BUFFER_PADDING_SIZE;
+    gnb_core->inet_payload  = (void *)gnb_core->inet_payload0 + GNB_PAYLOAD_BUFFER_PADDING_SIZE;
     gnb_core->index_service_worker  = gnb_worker_init("gnb_index_service_worker",  gnb_core);
     gnb_core->primary_worker        = gnb_worker_init("gnb_primary_worker", gnb_core);
 
@@ -464,6 +486,7 @@ void gnb_core_release(gnb_core_t *gnb_core) {
     if ( gnb_core->conf->activate_node_worker ) {
         release_worker(gnb_core->node_worker);
     }
+
 PUBLIC_INDEX_RELEASE:
     if ( gnb_core->conf->activate_index_service_worker ) {
         release_worker(gnb_core->index_service_worker);
@@ -496,7 +519,8 @@ void gnb_core_start(gnb_core_t *gnb_core) {
     char address_string1[GNB_IP6_PORT_STRING_SIZE];
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "Start.....\n");
     gnb_setup_env(gnb_core);
-    update_node_crypto_key(gnb_core, 1);
+    gnb_core->now_time_sec = gnb_timestamp_sec();
+    update_node_crypto_key(gnb_core, gnb_core->now_time_sec);
     if ( gnb_core->conf->activate_tun ) {
         ret = gnb_core->drv->open_tun(gnb_core);
         if ( 0!=ret ) {
@@ -539,12 +563,10 @@ void gnb_core_start(gnb_core_t *gnb_core) {
 
 void gnb_core_stop(gnb_core_t *gnb_core) {
 	int i;
-	//注意: primary_worker 在 Windows 平台上有两个线程
+	/* 全平台严格按 primary_worker -> pf_worker[0..N-1] -> close_tun 顺序停止，
+	 * 确保所有收发线程完全退出后再关闭 TUN/WinTun 会话。 */
 	gnb_core->primary_worker->stop(gnb_core->primary_worker);
-
-#ifdef __UNIX_LIKE_OS__
-	gnb_worker_wait_worker_stoped(gnb_core, gnb_core->primary_worker);
-#endif
+	gnb_worker_wait_worker_stopped(gnb_core, gnb_core->primary_worker);
 
 	if ( gnb_core->conf->activate_tun ) {
 #ifdef __ANDROID__
@@ -552,7 +574,7 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 #else
 		for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
 			gnb_core->pf_worker_ring->worker[i]->stop(gnb_core->pf_worker_ring->worker[i]);
-			gnb_worker_wait_worker_stoped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
+			gnb_worker_wait_worker_stopped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
 		}
 #endif
 		gnb_core->drv->close_tun(gnb_core);
@@ -569,19 +591,19 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 #else
 	if ( gnb_core->conf->activate_index_worker ) {
 		gnb_core->index_worker->stop(gnb_core->index_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->index_worker);
 	}
 	if ( gnb_core->conf->activate_detect_worker ) {
 		gnb_core->detect_worker->stop(gnb_core->detect_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->detect_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->detect_worker);
 	}
 	if ( gnb_core->conf->activate_index_service_worker ) {
 		gnb_core->index_service_worker->stop(gnb_core->index_service_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_service_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->index_service_worker);
 	}
 	if ( gnb_core->conf->activate_node_worker ) {
 		gnb_core->node_worker->stop(gnb_core->node_worker);
-		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->node_worker);
+		gnb_worker_wait_worker_stopped(gnb_core, gnb_core->node_worker);
 	}
 #endif
 
@@ -591,19 +613,31 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 	
 #ifdef __UNIX_LIKE_OS__
 	for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-		close(gnb_core->udp_ipv6_sockets[i]);
+		if ( gnb_core->udp_ipv6_sockets[i] >= 0 ) {
+			close(gnb_core->udp_ipv6_sockets[i]);
+			gnb_core->udp_ipv6_sockets[i] = -1;
+		}
 	}
 	for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-		close(gnb_core->udp_ipv4_sockets[i]);
+		if ( gnb_core->udp_ipv4_sockets[i] >= 0 ) {
+			close(gnb_core->udp_ipv4_sockets[i]);
+			gnb_core->udp_ipv4_sockets[i] = -1;
+		}
 	}
 #endif
 	
 #ifdef _WIN32
 	for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
-		closesocket(gnb_core->udp_ipv6_sockets[i]);
+		if ( gnb_core->udp_ipv6_sockets[i] >= 0 ) {
+			closesocket(gnb_core->udp_ipv6_sockets[i]);
+			gnb_core->udp_ipv6_sockets[i] = -1;
+		}
 	}
 	for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
-		closesocket(gnb_core->udp_ipv4_sockets[i]);
+		if ( gnb_core->udp_ipv4_sockets[i] >= 0 ) {
+			closesocket(gnb_core->udp_ipv4_sockets[i]);
+			gnb_core->udp_ipv4_sockets[i] = -1;
+		}
 	}
 #endif
 
@@ -619,22 +653,41 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
     }
     // restore socket
     uint8_t socket_num;
+    int need_bind_if = 0;
+    struct sockaddr_in6 sockaddr6;
+    struct sockaddr_in  sockaddr;
+    socklen_t sockaddr_len;
+
     if ( gnb_core_new->conf->udp6_socket_num <= gnb_core->conf->udp6_socket_num ) {
         socket_num = gnb_core_new->conf->udp6_socket_num;
     } else {
         socket_num = gnb_core->conf->udp6_socket_num;
     }
-    for ( i=0; i<socket_num; i++ ) {
+    for ( i = 0; i < socket_num; i++ ) {
         gnb_core_new->udp_ipv6_sockets[i] = gnb_core->udp_ipv6_sockets[i];
+        gnb_core_new->conf->udp6_ports[i] = gnb_core->conf->udp6_ports[i];
     }
-    for ( i=socket_num; i < gnb_core->conf->udp6_socket_num; i++ ) {
-        #ifdef __UNIX_LIKE_OS__
-        close(gnb_core->udp_ipv6_sockets[i]);
-        #endif
-        #ifdef _WIN32
-        closesocket(gnb_core->udp_ipv6_sockets[i]);
-        #endif
-        gnb_core->udp_ipv6_sockets[i] = -1;
+    for ( i = socket_num; i < gnb_core->conf->udp6_socket_num; i++ ) {
+        if ( gnb_core->udp_ipv6_sockets[i] >= 0 ) {
+            #ifdef __UNIX_LIKE_OS__
+            close(gnb_core->udp_ipv6_sockets[i]);
+            #endif
+            #ifdef _WIN32
+            closesocket(gnb_core->udp_ipv6_sockets[i]);
+            #endif
+            gnb_core->udp_ipv6_sockets[i] = -1;
+        }
+    }
+    if ( gnb_core_new->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
+        for ( i = socket_num; i < gnb_core_new->conf->udp6_socket_num; i++ ) {
+            gnb_core_new->udp_ipv6_sockets[i] = socket(AF_INET6, SOCK_DGRAM, 0);
+            gnb_bind_udp_socket_ipv6(gnb_core_new->udp_ipv6_sockets[i], gnb_core_new->conf->listen_address6_string, gnb_core_new->conf->udp6_ports[i]);
+            sockaddr_len = sizeof(struct sockaddr_in6);
+            getsockname(gnb_core_new->udp_ipv6_sockets[i], (struct sockaddr *)&sockaddr6, &sockaddr_len);
+            gnb_core_new->conf->udp6_ports[i] = ntohs(sockaddr6.sin6_port);
+            GNB_LOG1(gnb_core_new->log, GNB_LOG_ID_MAIN_WORKER, "hot restart bind addr6 [%s:%d]\n", gnb_core_new->conf->listen_address6_string, gnb_core_new->conf->udp6_ports[i]);
+            need_bind_if = 1;
+        }
     }
 
     if ( gnb_core_new->conf->udp4_socket_num <= gnb_core->conf->udp4_socket_num ) {
@@ -642,18 +695,41 @@ void gnb_hot_restart_prepare(gnb_core_t *gnb_core_new,gnb_core_t *gnb_core) {
     } else {
         socket_num = gnb_core->conf->udp4_socket_num;
     }
-    for ( i=0; i<socket_num; i++ ) {
+    for ( i = 0; i < socket_num; i++ ) {
         gnb_core_new->udp_ipv4_sockets[i] = gnb_core->udp_ipv4_sockets[i];
+        gnb_core_new->conf->udp4_ports[i] = gnb_core->conf->udp4_ports[i];
+        gnb_core_new->conf->udp4_ext_ports[i] = gnb_core->conf->udp4_ext_ports[i];
     }
-    for ( i=socket_num; i < gnb_core->conf->udp4_socket_num; i++ ) {
-        #ifdef __UNIX_LIKE_OS__
-        close(gnb_core->udp_ipv4_sockets[i]);
-        #endif
-        #ifdef _WIN32
-        closesocket(gnb_core->udp_ipv4_sockets[i]);
-        #endif
-        gnb_core->udp_ipv4_sockets[i] = -1;
+    for ( i = socket_num; i < gnb_core->conf->udp4_socket_num; i++ ) {
+        if ( gnb_core->udp_ipv4_sockets[i] >= 0 ) {
+            #ifdef __UNIX_LIKE_OS__
+            close(gnb_core->udp_ipv4_sockets[i]);
+            #endif
+            #ifdef _WIN32
+            closesocket(gnb_core->udp_ipv4_sockets[i]);
+            #endif
+            gnb_core->udp_ipv4_sockets[i] = -1;
+        }
     }
+    if ( gnb_core_new->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
+        for ( i = socket_num; i < gnb_core_new->conf->udp4_socket_num; i++ ) {
+            gnb_core_new->udp_ipv4_sockets[i] = socket(AF_INET, SOCK_DGRAM, 0);
+            gnb_bind_udp_socket_ipv4(gnb_core_new->udp_ipv4_sockets[i], gnb_core_new->conf->listen_address4_string, gnb_core_new->conf->udp4_ports[i]);
+            if ( 0 == gnb_core_new->conf->udp4_ports[i] ) {
+                sockaddr_len = sizeof(struct sockaddr_in);
+                getsockname(gnb_core_new->udp_ipv4_sockets[i], (struct sockaddr *)&sockaddr, &sockaddr_len);
+                gnb_core_new->conf->udp4_ports[i] = ntohs(sockaddr.sin_port);
+            }
+            gnb_core_new->conf->udp4_ext_ports[i] = gnb_core_new->conf->udp4_ports[i];
+            GNB_LOG1(gnb_core_new->log, GNB_LOG_ID_MAIN_WORKER, "hot restart bind addr4[%s:%d]\n", gnb_core_new->conf->listen_address4_string, gnb_core_new->conf->udp4_ports[i]);
+            need_bind_if = 1;
+        }
+    }
+#ifdef __UNIX_LIKE_OS__
+    if ( need_bind_if ) {
+        bind_socket_if(gnb_core_new);
+    }
+#endif
     /*
      遍历 gnb_core 的节点, 如果一个节点不存在于 gnb_core_new ,那么跳过该节点
      */

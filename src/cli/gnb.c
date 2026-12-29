@@ -24,6 +24,12 @@
 
 #include "gnb.h"
 #include "gnb_extensions.h"
+#ifdef GNB_OPENWRT_BUILD
+#ifdef GNB_SUITE_ID
+#include "gnb_openwrt_build.h"
+#endif
+#include "gnb_openwrt_suite.h"
+#endif
 #include "gnb_core.h"
 #include "gnb_arg_list.h"
 #include "gnb_exec.h"
@@ -63,20 +69,10 @@ void signal_handler(int signum) {
         return;
     }
     #endif
-    if ( SIGTERM == signum ) {
-        goto finish_immediately;
+    if ( SIGTERM == signum || SIGINT == signum ) {
+        gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+        return;
     }
-    if ( SIGINT == signum ) {
-        goto finish_immediately;
-    }
-
-finish:
-    gnb_core_stop(gnb_core);
-    unlink(gnb_core->conf->pid_file);
-
-finish_immediately:
-    printf("\ngnb process exit\n");
-    exit(0);
 }
 
 static void self_test() {
@@ -154,7 +150,7 @@ static void self_test() {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST systemd_daemon='%d'\n", gnb_core->conf->systemd_daemon );
 
     if ( 1 == gnb_core->conf->activate_tun && 0 == gnb_core->conf->public_index_service ) {
-        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST local node=%lu\n", gnb_core->local_node->uuid64);
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST local node=%llu\n", gnb_core->local_node->uuid64);
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST tun ipv4[%s]\n",
                  gnb_in4_addr_str(&gnb_core->local_node->tun_addr4,address_string1,0)
         );
@@ -178,6 +174,17 @@ static void self_test() {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST direct_forwarding=%d\n", gnb_core->conf->direct_forwarding);
 
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST pf_worker_num=%d\n", gnb_core->conf->pf_worker_num);
+
+    if ( NULL != gnb_core->cidr_route_table_list ) {
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST cidr active prefix num=%u\n", gnb_core->cidr_route_table_list->num);
+        for ( i = 0; i < gnb_core->cidr_route_table_list->num; i++ ) {
+            GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "SELF-TEST cidr route table [%u] /%u netmask=%s kv_num=%u\n",
+                     (uint32_t)i,
+                     gnb_core->cidr_route_table_list->array[i].prefix_len,
+                     GNB_IN4_ADDR_PLAINTEXT1(&gnb_core->cidr_route_table_list->array[i].netmask),
+                     gnb_core->cidr_route_table_list->array[i].node_ring_map->kv_num);
+        }
+    }
 
     switch (gnb_core->conf->memory) {
     case GNB_MEMORY_SCALE_TINY:
@@ -306,6 +313,16 @@ static void self_test() {
     }
 }
 
+static uint8_t resolve_module_log_level(uint8_t channel_level, uint8_t module_level) {
+    if ( GNB_LOG_LEVEL0 == channel_level ) {
+        return GNB_LOG_LEVEL0;
+    }
+    if ( GNB_LOG_LEVEL_UNSET == module_level ) {
+        return channel_level;
+    }
+    return module_level;
+}
+
 void setup_log_ctx(gnb_conf_t *conf, gnb_log_ctx_t *log) {
     int rc;
     int pid;
@@ -360,9 +377,6 @@ void setup_log_ctx(gnb_conf_t *conf, gnb_log_ctx_t *log) {
         if ( GNB_LOG_LEVEL_UNSET == conf->pf_log_level ) {
             conf->pf_log_level = GNB_LOG_LEVEL3;
         }
-        if ( GNB_LOG_LEVEL_UNSET == conf->core_log_level ) {
-            conf->core_log_level = GNB_LOG_LEVEL3;
-        }
         if ( GNB_LOG_LEVEL_UNSET == conf->main_log_level ) {
             conf->main_log_level = GNB_LOG_LEVEL3;
         }
@@ -375,175 +389,53 @@ void setup_log_ctx(gnb_conf_t *conf, gnb_log_ctx_t *log) {
         if ( GNB_LOG_LEVEL_UNSET == conf->index_service_log_level ) {
             conf->index_service_log_level = GNB_LOG_LEVEL3;
         }
+        if ( GNB_LOG_LEVEL_UNSET == conf->detect_log_level ) {
+            conf->detect_log_level = GNB_LOG_LEVEL3;
+        }
     }
 
     snprintf(log->config_table[GNB_LOG_ID_CORE].log_name, 20, "CORE");
-    log->config_table[GNB_LOG_ID_CORE].console_level          = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_CORE].file_level             = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_CORE].udp_level              = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_CORE].console_level          = resolve_module_log_level(conf->console_log_level, conf->core_log_level);
+    log->config_table[GNB_LOG_ID_CORE].file_level             = resolve_module_log_level(conf->file_log_level,    conf->core_log_level);
+    log->config_table[GNB_LOG_ID_CORE].udp_level              = resolve_module_log_level(conf->udp_log_level,     conf->core_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_PF].log_name, 20,   "PF");
-    log->config_table[GNB_LOG_ID_PF].console_level            = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_PF].file_level               = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_PF].udp_level                = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_PF].console_level            = resolve_module_log_level(conf->console_log_level, conf->pf_log_level);
+    log->config_table[GNB_LOG_ID_PF].file_level               = resolve_module_log_level(conf->file_log_level,    conf->pf_log_level);
+    log->config_table[GNB_LOG_ID_PF].udp_level                = resolve_module_log_level(conf->udp_log_level,     conf->pf_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_MAIN_WORKER].log_name, 20, "MAIN");
-    log->config_table[GNB_LOG_ID_MAIN_WORKER].console_level   = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_MAIN_WORKER].file_level      = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_MAIN_WORKER].udp_level       = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_MAIN_WORKER].console_level   = resolve_module_log_level(conf->console_log_level, conf->main_log_level);
+    log->config_table[GNB_LOG_ID_MAIN_WORKER].file_level      = resolve_module_log_level(conf->file_log_level,    conf->main_log_level);
+    log->config_table[GNB_LOG_ID_MAIN_WORKER].udp_level       = resolve_module_log_level(conf->udp_log_level,     conf->main_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_NODE_WORKER].log_name, 20, "NODE");
-    log->config_table[GNB_LOG_ID_NODE_WORKER].console_level   = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_NODE_WORKER].file_level      = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_NODE_WORKER].udp_level       = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_NODE_WORKER].console_level   = resolve_module_log_level(conf->console_log_level, conf->node_log_level);
+    log->config_table[GNB_LOG_ID_NODE_WORKER].file_level      = resolve_module_log_level(conf->file_log_level,    conf->node_log_level);
+    log->config_table[GNB_LOG_ID_NODE_WORKER].udp_level       = resolve_module_log_level(conf->udp_log_level,     conf->node_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_INDEX_WORKER].log_name, 20, "INDEX");
-    log->config_table[GNB_LOG_ID_INDEX_WORKER].console_level  = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_INDEX_WORKER].file_level     = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_INDEX_WORKER].udp_level      = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_INDEX_WORKER].console_level  = resolve_module_log_level(conf->console_log_level, conf->index_log_level);
+    log->config_table[GNB_LOG_ID_INDEX_WORKER].file_level     = resolve_module_log_level(conf->file_log_level,    conf->index_log_level);
+    log->config_table[GNB_LOG_ID_INDEX_WORKER].udp_level      = resolve_module_log_level(conf->udp_log_level,     conf->index_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].log_name, 20, "INDEX_SERVICE");
-    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].console_level  = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].file_level     = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].udp_level      = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].console_level  = resolve_module_log_level(conf->console_log_level, conf->index_service_log_level);
+    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].file_level     = resolve_module_log_level(conf->file_log_level,    conf->index_service_log_level);
+    log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].udp_level      = resolve_module_log_level(conf->udp_log_level,     conf->index_service_log_level);
 
     snprintf(log->config_table[GNB_LOG_ID_DETECT_WORKER].log_name, 20, "FULL_DETECT");
-    log->config_table[GNB_LOG_ID_DETECT_WORKER].console_level = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_DETECT_WORKER].file_level    = GNB_LOG_LEVEL1;
-    log->config_table[GNB_LOG_ID_DETECT_WORKER].udp_level     = GNB_LOG_LEVEL1;
+    log->config_table[GNB_LOG_ID_DETECT_WORKER].console_level = resolve_module_log_level(conf->console_log_level, conf->detect_log_level);
+    log->config_table[GNB_LOG_ID_DETECT_WORKER].file_level    = resolve_module_log_level(conf->file_log_level,    conf->detect_log_level);
+    log->config_table[GNB_LOG_ID_DETECT_WORKER].udp_level     = resolve_module_log_level(conf->udp_log_level,     conf->detect_log_level);
 
-    if ( GNB_LOG_LEVEL_UNSET != conf->core_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->core_log_level ) {
-                log->config_table[GNB_LOG_ID_CORE].console_level = conf->core_log_level;
-            }
-            if ( conf->file_log_level >= conf->core_log_level ) {
-                log->config_table[GNB_LOG_ID_CORE].file_level = conf->core_log_level;
-            }
-            if ( conf->udp_log_level >= conf->core_log_level ) {
-                log->config_table[GNB_LOG_ID_CORE].udp_level = conf->core_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_CORE].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_CORE].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_CORE].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->pf_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->pf_log_level >= log->config_table[GNB_LOG_ID_PF].console_level ) {
-                log->config_table[GNB_LOG_ID_PF].console_level = conf->pf_log_level;
-            }
-            if ( conf->pf_log_level >= log->config_table[GNB_LOG_ID_PF].file_level ) {
-                log->config_table[GNB_LOG_ID_PF].file_level = conf->pf_log_level;
-            }
-            if ( conf->pf_log_level >= log->config_table[GNB_LOG_ID_PF].udp_level ) {
-                log->config_table[GNB_LOG_ID_PF].udp_level = conf->pf_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_PF].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_PF].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_PF].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->main_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->main_log_level ) {
-                log->config_table[GNB_LOG_ID_MAIN_WORKER].console_level = conf->main_log_level;
-            }
-            if ( conf->file_log_level >= conf->main_log_level ) {
-                log->config_table[GNB_LOG_ID_MAIN_WORKER].file_level = conf->main_log_level;
-            }
-            if ( conf->udp_log_level >= conf->main_log_level ) {
-                log->config_table[GNB_LOG_ID_MAIN_WORKER].udp_level = conf->main_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_MAIN_WORKER].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_MAIN_WORKER].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_MAIN_WORKER].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->node_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->node_log_level ) {
-                log->config_table[GNB_LOG_ID_NODE_WORKER].console_level = conf->node_log_level;
-            }
-            if ( conf->file_log_level >= conf->node_log_level ) {
-                log->config_table[GNB_LOG_ID_NODE_WORKER].file_level = conf->node_log_level;
-            }
-            if ( conf->udp_log_level >= conf->node_log_level ) {
-                log->config_table[GNB_LOG_ID_NODE_WORKER].udp_level = conf->node_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_NODE_WORKER].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_NODE_WORKER].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_NODE_WORKER].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->index_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->index_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_WORKER].console_level = conf->index_log_level;
-            }
-            if ( conf->file_log_level >= conf->index_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_WORKER].file_level = conf->index_log_level;
-            }
-            if ( conf->udp_log_level >= conf->index_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_WORKER].udp_level = conf->index_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_INDEX_WORKER].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_INDEX_WORKER].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_INDEX_WORKER].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->index_service_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->index_service_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].console_level = conf->index_service_log_level;
-            }
-            if ( conf->file_log_level >= conf->index_service_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].file_level = conf->index_service_log_level;
-            }
-            if ( conf->udp_log_level >= conf->index_service_log_level ) {
-                log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].udp_level = conf->index_service_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_INDEX_SERVICE_WORKER].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-    if ( GNB_LOG_LEVEL_UNSET != conf->detect_log_level ) {
-        if ( 0 == conf->lite_mode ) {
-            if ( conf->console_log_level >= conf->detect_log_level ) {
-                log->config_table[GNB_LOG_ID_DETECT_WORKER].console_level = conf->detect_log_level;
-            }
-            if ( conf->file_log_level >= conf->detect_log_level ) {
-                log->config_table[GNB_LOG_ID_DETECT_WORKER].file_level = conf->detect_log_level;
-            }
-            if ( conf->udp_log_level >= conf->detect_log_level ) {
-                log->config_table[GNB_LOG_ID_DETECT_WORKER].udp_level = conf->detect_log_level;
-            }
-        } else {
-            log->config_table[GNB_LOG_ID_DETECT_WORKER].console_level = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_DETECT_WORKER].file_level    = GNB_LOG_LEVEL3;
-            log->config_table[GNB_LOG_ID_DETECT_WORKER].udp_level     = GNB_LOG_LEVEL3;
-        }
-    }
-
-   
     log->log_udp_type = conf->log_udp_type;
     log->log_payload_type = GNB_PAYLOAD_TYPE_UDPLOG;
     if ( '\0' != conf->log_udp_sockaddress4_string[0] ) {
         rc = gnb_log_udp_set_addr4_string(log, conf->log_udp_sockaddress4_string);
-        log->output_type |= GNB_LOG_OUTPUT_UDP;
+        if ( 0 == rc ) {
+            log->output_type |= GNB_LOG_OUTPUT_UDP;
+        }
     }
     return;
 }
@@ -590,25 +482,31 @@ void show_description() {
     }
     printf("\n");
     printf("%s\n", GNB_BUILD_STRING);
-#ifdef __UNIX_LIKE_OS__
-    printf("Features: proxy utc-conf utc-conf-v1 utc-state-dir-v1\n");
-#else
-    printf("Features: proxy\n");
+    printf("Features:");
+#ifndef GNB_NO_PROBE
+    printf(" probe-v1 probe-v2");
 #endif
+#ifndef GNB_NO_PROXY
+    printf(" proxy");
+#endif
+#if defined(__UNIX_LIKE_OS__) && !defined(GNB_NO_UTC)
+    printf(" utc-conf utc-conf-v1 utc-state-dir-v1");
+#endif
+    printf("\n");
 }
 
 static void exec_loop_script(gnb_core_t *gnb_core, const char *script_file_name) {
-    char script_dir[PATH_MAX];
-    char script_file[PATH_MAX+NAME_MAX];
+    /* 预留子目录与脚本文件名空间，避免拼接 "%s/scripts" 与 "%s/%s" 时发生截断 */
+    char script_dir[PATH_MAX+NAME_MAX];
+    char script_file[PATH_MAX+NAME_MAX+NAME_MAX];
     int arg_list_size = 1;
     pid_t  pid = 0;
     gnb_arg_list_t *arg_list = (gnb_arg_list_t *)alloca( sizeof(gnb_arg_list_t) + sizeof(char *) * arg_list_size );
     arg_list->size = arg_list_size;
     arg_list->argc = 0;
     arg_list->data_prt = arg_list->data;
-    strncpy(script_dir, gnb_core->conf->conf_dir, PATH_MAX);
-    strncat(script_dir, "/scripts", PATH_MAX-strlen(script_dir));
-    snprintf(script_file, PATH_MAX+NAME_MAX,"%s/%s", script_dir, script_file_name);
+    snprintf(script_dir, sizeof(script_dir), "%s/scripts", gnb_core->conf->conf_dir);
+    snprintf(script_file, sizeof(script_file), "%s/%s", script_dir, script_file_name);
     gnb_arg_append(arg_list, script_file);
     pid = gnb_exec(script_file, script_dir, arg_list, GNB_EXEC_WAIT);
     return;
@@ -645,6 +543,16 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
         #ifdef _WIN32
         Sleep(1000);
         #endif
+#ifdef GNB_SUITE_ID
+        if (!gnb_core->conf->public_index_service &&
+            (!suite_check_files(0) || !gnb_openwrt_suite_ready(gnb_core->conf->map_file))) {
+            fprintf(stderr, "GNB suite changed while running, stopping node\n");
+            gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+        }
+#endif
+        if ( GNB_CORE_FLAG_START != gnb_core->ctl_block->core_zone->gnb_core_flag ) {
+            break;
+        }
         if ( gnb_core->ctl_block->status_zone->keep_alive_ts_sec - last_exec_loop_script_ts_sec > GNB_EXEC_SCRIPT_INTERVAL_TIME_SEC ) {
             #if defined(__FreeBSD__)
             exec_loop_script(gnb_core,"if_loop_freebsd.sh");
@@ -663,6 +571,12 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
             #endif
 
             #if defined(__linux__)
+            #ifdef GNB_SUITE_ID
+            if (!suite_hooks_ready(gnb_core->conf->conf_dir, 0)) {
+                gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+                break;
+            }
+            #endif
             exec_loop_script(gnb_core,"if_loop_linux.sh");
             #endif
 
@@ -674,6 +588,9 @@ void gnb_primary_process_loop( gnb_core_t *gnb_core ) {
 }
 
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
     gnb_conf_t *conf;
 	char *old_map_file;
 	char *map_file;
@@ -695,6 +612,13 @@ int main (int argc,char *argv[]) {
             //加载 node.conf
             local_node_file_config(conf);
         }
+#ifdef GNB_OPENWRT_BUILD
+        if (!suite_hooks_ready(conf->conf_dir, 1) || !gnb_openwrt_suite_ready(conf->map_file)) {
+            fprintf(stderr, "Cannot verify GNB suite ownership before opening control block\n");
+            free(conf);
+            return 1;
+        }
+#endif
         conf->restore = GNB_CORE_NEW;
         gnb_core = gnb_core_create(conf);
     } else {
@@ -757,10 +681,19 @@ primary_process_loop:
 
 	snprintf(map_file,     PATH_MAX+NAME_MAX-4, "%s", gnb_core->conf->map_file);
 	snprintf(old_map_file, PATH_MAX+NAME_MAX, "%s.old", map_file);
+	//热重启窗口期屏蔽信号，避免 munmap/重建期间信号处理器访问失效的 ctl_block
+	#ifdef __UNIX_LIKE_OS__
+	signal(SIGTERM, SIG_IGN);
+	signal(SIGINT,  SIG_IGN);
+	signal(SIGHUP,  SIG_IGN);
+	#endif
 	gnb_munmap(gnb_core->ctl_block->mmap_block);
 	//预防有没删除的 old_map_file
 	unlink(old_map_file);
-	rename((const char *)map_file, (const char *)old_map_file);
+	if ( 0 != rename((const char *)map_file, (const char *)old_map_file) ) {
+		printf("Hot Restart: rename ctl block [%s] -> [%s] error\n", map_file, old_map_file);
+		exit(1);
+	}
 	ret =  gnb_get_ctl_block(gnb_core->ctl_block, old_map_file, 0);
 	if ( 0 != ret ) {
 		printf("Hot Restart: open ctl block error [%s]\n", old_map_file);
@@ -772,11 +705,20 @@ primary_process_loop:
 
     conf = gnb_argv(argc, argv);
     local_node_file_config(conf);
+#ifdef GNB_SUITE_ID
+    if (!suite_check_files(0) || !suite_hooks_ready(conf->conf_dir, 0) ||
+        !gnb_openwrt_suite_ready(conf->map_file)) {
+        fprintf(stderr, "GNB suite conflict during hot restart\n");
+        free(conf);
+        return 1;
+    }
+#endif
     conf->restore = GNB_CORE_RESTORE;
     gnb_core_new = gnb_core_create(conf);
 	free(conf);
 
     if ( NULL == gnb_core_new ) {
+        /* 设计定论（快速失败策略）：此时旧核心已停止，新建失败直接退出并由操作系统回收资源，无需手工逐一释放路径内存 */
         GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "hot restart gnb core create error!\n");
         exit(1);
     }
@@ -805,6 +747,11 @@ primary_process_loop:
 		//这里又开始多线程了
         gnb_core_start(gnb_core);
 		gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
+        #ifdef __UNIX_LIKE_OS__
+        signal(SIGTERM, signal_handler);
+        signal(SIGINT,  signal_handler);
+        signal(SIGHUP,  signal_handler);
+        #endif
     } else {
         goto finish;
     }
@@ -813,6 +760,16 @@ primary_process_loop:
     goto primary_process_loop;
 
 finish:
+    if ( NULL != gnb_core ) {
+        gnb_core_stop(gnb_core);
+        #ifdef __UNIX_LIKE_OS__
+        if ( '\0' != gnb_core->conf->pid_file[0] ) {
+            unlink(gnb_core->conf->pid_file);
+        }
+        #endif
+        gnb_core_release(gnb_core);
+        printf("\ngnb process exit\n");
+    }
     #ifdef _WIN32
     WSACleanup();
     #endif

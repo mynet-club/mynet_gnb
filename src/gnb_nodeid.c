@@ -53,6 +53,7 @@ gnb_uuid_t gnb_str2nodeid(char *nodeidstr) {
     }
 
 convert_begin:
+    errno = 0;
     if ( is_hex ) {
         nodeid = strtoull(p, &endptr, 16);
     } else {
@@ -62,7 +63,7 @@ convert_begin:
         nodeid = 0xFFFFFFFFFFFFFFFF;
         goto convert_end;
     }
-    if ( endptr == p ) {
+    if ( endptr == (is_hex ? p : nodeidstr) ) {
         nodeid = 0xFFFFFFFFFFFFFFFF;
         goto convert_end;
     }

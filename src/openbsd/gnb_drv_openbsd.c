@@ -47,13 +47,8 @@ void bind_socket_if(gnb_core_t *gnb_core) {
     if ( '\0' == gnb_core->conf->socket_ifname[0] ) {
         return;
     }
-    int i;
-    for ( i=0; i < gnb_core->conf->udp6_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv6_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
-    for ( i=0; i < gnb_core->conf->udp4_socket_num; i++ ) {
-        setsockopt(gnb_core->udp_ipv4_sockets[i], SOL_SOCKET,IP_RECVIF, gnb_core->conf->socket_ifname, strlen(gnb_core->conf->socket_ifname));
-    }
+    /* OpenBSD 无按网卡名绑定单个 UDP 套接字的通用选项（如 Linux SO_BINDTODEVICE），--socket-if-name 在此平台不生效，建议改用 -L 绑定指定网卡 IP */
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "bind_socket_if is not supported on OpenBSD, ignore [%s]\n", gnb_core->conf->socket_ifname);
 }
 
 static void if_up_script(gnb_core_t *gnb_core) {
@@ -123,8 +118,10 @@ static void set_route4(gnb_core_t *gnb_core){
     wlen = write(s, &rtmsg, sizeof(rtmsg));
     if ( -1 == wlen ) {
         perror("#set_route4 write");
+        close(s);
         return;
     }
+    close(s);
     return;
 }
 
@@ -136,7 +133,7 @@ static void setifmtu(char *if_name,int mtu) {
     ifr.ifr_mtu = mtu;
     if ((socket_fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
         perror("socket ");
-
+        return;
     }
     int ret =  ioctl(socket_fd, SIOCSIFMTU, &ifr);
     if ( -1 == ret) {
@@ -170,6 +167,7 @@ static int set_addr4(char *if_name, char *ip, char *netmask) {
     if (-1==ret) {
         perror("ioctl");
     }
+    close(socket_fd);
     return 0;
 }
 
@@ -293,6 +291,7 @@ static int write_tun_openbsd(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
 static int close_tun_openbsd(gnb_core_t *gnb_core) {
     if_down_script(gnb_core);
     close(gnb_core->tun_fd);
+    gnb_core->tun_fd = -1;
     return 0;
 }
 

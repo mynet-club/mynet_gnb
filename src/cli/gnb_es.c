@@ -147,7 +147,13 @@ static void setup_log_ctx(gnb_log_ctx_t *log_ctx, char *log_udp_sockaddress4_str
     return;
 }
 
+#ifdef GNB_SUITE_ID
+#include "../../mynet/integration/gnb_openwrt_build.h"
+#endif
 int main (int argc,char *argv[]) {
+#ifdef GNB_SUITE_ID
+    if (!suite_init()) return 1;
+#endif
     char *ctl_block_file = NULL;
     char *pid_file = NULL;
     char *wan_address6_file = NULL;
@@ -317,21 +323,22 @@ int main (int argc,char *argv[]) {
     }
 
     es_ctx->pid_file = gnb_heap_alloc(heap, PATH_MAX+NAME_MAX);
-    
+    es_ctx->pid_file[0] = '\0';
+
     char  resolved_path[PATH_MAX+NAME_MAX];
 
     #ifdef __UNIX_LIKE_OS__
     if ( NULL != pid_file ) {
-        if ( 0 == conf->lite_mode ) {
-            snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX,"%s", pid_file);
-        } else {
-            snprintf(conf->pid_file,   PATH_MAX+NAME_MAX, "%s/gnb_es.%d.pid", conf->binary_dir, conf->udp4_ports[0]);
-        }
-        if ( NULL != gnb_realpath(es_ctx->pid_file,resolved_path) ) {
-            strncpy(es_ctx->pid_file, resolved_path, PATH_MAX);
+        snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX, "%s", pid_file);
+        if ( NULL != gnb_realpath(es_ctx->pid_file, resolved_path) ) {
+            snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX, "%s", resolved_path);
         }
     } else {
-        snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX, "%s/gnb_es.pid", conf->conf_dir);
+        if ( 0 == conf->lite_mode ) {
+            snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX, "%s/gnb_es.pid", conf->conf_dir);
+        } else {
+            snprintf(es_ctx->pid_file, PATH_MAX+NAME_MAX, "%s/gnb_es.%d.pid", conf->binary_dir, conf->udp4_ports[0]);
+        }
     }
     #endif
 

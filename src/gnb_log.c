@@ -67,13 +67,19 @@ static void log_file_output(gnb_log_ctx_t *log, uint8_t log_type, char *log_stri
 	ssize_t rc;
     switch (log_type) {
         case GNB_LOG_TYPE_STD:
-			rc = write(log->std_fd, log_string, log_string_len);
+            if ( log->std_fd > 0 ) {
+                rc = write(log->std_fd, log_string, log_string_len);
+            }
             break;
         case GNB_LOG_TYPE_DEBUG:
-			rc = write(log->debug_fd, log_string, log_string_len);
+            if ( log->debug_fd > 0 ) {
+                rc = write(log->debug_fd, log_string, log_string_len);
+            }
             break;
         case GNB_LOG_TYPE_ERROR:
-			rc = write(log->error_fd, log_string, log_string_len);
+            if ( log->error_fd > 0 ) {
+                rc = write(log->error_fd, log_string, log_string_len);
+            }
             break;
         default:
             break;
@@ -123,7 +129,7 @@ static void log_udp_binary_output(gnb_log_ctx_t *log, uint8_t log_type, uint8_t 
     gnb_payload16->sub_type = log_id;
     gnb_payload16_set_data_len(gnb_payload16, data_size);
     if ( log->socket6_fd > 0 ) {
-        memset(&saddr6,0, sizeof(struct sockaddr_in));
+        memset(&saddr6,0, sizeof(struct sockaddr_in6));
         saddr6.sin6_family = AF_INET6;
         saddr6.sin6_port   = log->port6;
         memcpy(&saddr6.sin6_addr, log->addr6, 16);
@@ -232,23 +238,32 @@ int gnb_log_udp_set_addr4_string(gnb_log_ctx_t *log, char *sockaddress4_string){
         return -1;
     }
     strncpy(sockaddress4_string_copy, sockaddress4_string, MAX_SOCKADDRESS_STRING);
+    sockaddress4_string_copy[sockaddress4_string_len] = '\0';
     int i;
     char *p = sockaddress4_string_copy;
-    for ( i=0; i<sockaddress4_string_len; i++ ) {
+    for ( i = 0; i < sockaddress4_string_len; i++ ) {
         if ( ':' == *p ) {
             *p = '\0';
             break;
         }
         p++;
     }
+    if ( i == sockaddress4_string_len ) {
+        return -1;
+    }
     p++;
+    if ( '\0' == *p ) {
+        return -1;
+    }
     ul = strtoul(p, NULL, 10);
     if ( ULONG_MAX == ul ) {
         return -1;
     }
     uint16_t port = (uint16_t)ul;
+    if ( 1 != inet_pton(AF_INET, sockaddress4_string_copy, (struct in_addr *)log->addr4) ) {
+        return -1;
+    }
     log->port4 = htons(port);
-    inet_pton(AF_INET, sockaddress4_string_copy, (struct in_addr *)log->addr4);
     return 0;
 }
 
@@ -280,7 +295,7 @@ int gnb_log_file_open_rotate(gnb_log_ctx_t *log, int force) {
     char now_time_string[GNB_TIME_STRING_MAX];
     char archive_name[PATH_MAX+NAME_MAX];
 
-    if ( !(log->output_type & GNB_LOG_OUTPUT_FILE) ) {
+    if ( !(log->output_type & GNB_LOG_OUTPUT_FILE) || '\0' == log->log_file_path[0] ) {
         return 1;
     }
 
@@ -295,6 +310,12 @@ int gnb_log_file_open_rotate(gnb_log_ctx_t *log, int force) {
 
     if ( log->std_fd > 0 || log->debug_fd > 0 || log->error_fd > 0 ) {
         gnb_now_timef("%Y_%m_%d_%H.%M.%S", now_time_string, GNB_TIME_STRING_MAX);
+
+#ifdef _WIN32
+        if ( log->std_fd   > 0 ) { close(log->std_fd);   log->std_fd   = -1; }
+        if ( log->debug_fd > 0 ) { close(log->debug_fd); log->debug_fd = -1; }
+        if ( log->error_fd > 0 ) { close(log->error_fd); log->error_fd = -1; }
+#endif
 
         snprintf(archive_name, PATH_MAX+NAME_MAX, "%s/std_%s.arc.log", log->log_file_path, now_time_string);
         rename((const char *)log->log_file_name_std, (const char *)archive_name);

@@ -417,16 +417,21 @@ int gnb_utc_receive(gnb_core_t *core, uint64_t peer,
 
 int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
                           const gnb_sockaddress_t *source, uint64_t size) {
+    return gnb_utc_receive_path(core, peer, source, size) != GNB_UTC_BLOCK;
+}
+
+gnb_utc_action_t gnb_utc_receive_path(gnb_core_t *core, uint64_t peer,
+                                      const gnb_sockaddress_t *source, uint64_t size) {
     gnb_utc_endpoint_t endpoint;
     gnb_utc_endpoint_t incoming;
     uint64_t tick;
-    if (!core || !source) return 0;
-    if (!core->utc_policy) return 1;
+    if (!core || !source) return GNB_UTC_BLOCK;
+    if (!core->utc_policy) return GNB_UTC_NATIVE;
 #ifdef _WIN32
     tick = GetTickCount64() / 1000;
 #else
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return GNB_UTC_BLOCK;
     tick = (uint64_t)ts.tv_sec;
 #endif
     memset(&incoming, 0, sizeof(incoming));
@@ -437,10 +442,14 @@ int gnb_utc_receive_sized(gnb_core_t *core, uint64_t peer,
         incoming.family = 6; incoming.port = ntohs(source->addr.in6.sin6_port);
         incoming.scope_id = source->addr.in6.sin6_scope_id;
         memcpy(incoming.address, &source->addr.in6.sin6_addr, 16);
-    } else return count_rx(core, peer, 0, 0);
+    } else {
+        count_rx(core, peer, 0, 0);
+        return GNB_UTC_BLOCK;
+    }
     gnb_utc_action_t action = route_for_source(core->utc_policy, peer, time(NULL), tick,
                                                &endpoint, &incoming);
-    return count_rx(core, peer, action == GNB_UTC_FORWARD ? size : 0, action != GNB_UTC_BLOCK);
+    count_rx(core, peer, action == GNB_UTC_FORWARD ? size : 0, action != GNB_UTC_BLOCK);
+    return action;
 }
 
 gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {
@@ -457,53 +466,6 @@ gnb_utc_action_t gnb_utc_action(gnb_core_t *core, uint64_t peer) {
 #endif
     return gnb_utc_route(core->utc_policy, peer, time(NULL), tick, &endpoint);
 }
-
-/* Reject truncated control frames before a worker casts their public headers. */
-#include "gnb_index_frame_type.h"
-#include "gnb_pingpong_frame_type.h"
-#include "gnb_uf_node_frame_type.h"
-#include "gnb_ur1_frame_type.h"
-#include "gnb_route_frame.h"
-int gnb_utc_frame_valid(const void *bytes, size_t size) {
-    const unsigned char *b = bytes;
-    uint16_t encoded; size_t need = GNB_PAYLOAD16_HEAD_SIZE;
-    if (!bytes || size < GNB_PAYLOAD16_HEAD_SIZE || size > GNB_MAX_PAYLOAD_SIZE) return 0;
-    memcpy(&encoded, b, sizeof(encoded));
-    if (ntohs(encoded) != size) return 0;
-    if (b[2] == GNB_PAYLOAD_TYPE_NODE) {
-        switch (b[3]) {
-        case PAYLOAD_SUB_TYPE_PING: case PAYLOAD_SUB_TYPE_LAN_PING: need += sizeof(node_ping_frame_t); break;
-        case PAYLOAD_SUB_TYPE_PONG: case PAYLOAD_SUB_TYPE_PONG2: need += sizeof(node_pong_frame_t); break;
-        case PAYLOAD_SUB_TYPE_NODE_UNIFIED_NOTIFY: need += sizeof(uf_node_notify_frame_t); break;
-        default: return 0;
-        }
-    } else if (b[2] == GNB_PAYLOAD_TYPE_INDEX) {
-        switch (b[3]) {
-        case PAYLOAD_SUB_TYPE_POST_ADDR: need += sizeof(post_addr_frame_t); break;
-        case PAYLOAD_SUB_TYPE_REQUEST_ADDR: need += sizeof(request_addr_frame_t); break;
-        case PAYLOAD_SUB_TYPE_ECHO_ADDR: need += sizeof(echo_addr_frame_t); break;
-        case PAYLOAD_SUB_TYPE_PUSH_ADDR: need += sizeof(push_addr_frame_t); break;
-        case PAYLOAD_SUB_TYPE_DETECT_ADDR: need += sizeof(detect_addr_frame_t); break;
-        default: return 0;
-        }
-    } else if (b[2] == GNB_PAYLOAD_TYPE_IPFRAME) {
-        need += sizeof(gnb_route_frame_head_t) + 20; /* native route's minimum IPv4 header */
-        if (b[3] & GNB_PAYLOAD_SUB_TYPE_IPFRAME_RELAY) need += sizeof(gnb_uuid_t);
-        if (b[3] & (GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED | GNB_PAYLOAD_SUB_TYPE_IPFRAME_UNIFIED_MULTI_PATH))
-            need += sizeof(gnb_unified_forwarding_frame_foot_t);
-    } else if (b[2] == GNB_PAYLOAD_TYPE_UR1) {
-        need += sizeof(gnb_ur1_frame_head_t) + 4; /* verifycode reads first/last 2 */
-    } else if (b[2] == GNB_PAYLOAD_TYPE_UR0) {
-        /* IPv4, port, passcode, followed by one complete GNB datagram. */
-        uint16_t inner;
-        need += 10 + GNB_PAYLOAD16_HEAD_SIZE;
-        if (size < need) return 0;
-        memcpy(&inner, b + GNB_PAYLOAD16_HEAD_SIZE + 10, sizeof(inner));
-        if (ntohs(inner) != size - GNB_PAYLOAD16_HEAD_SIZE - 10) return 0;
-    }
-    return size >= need;
-}
-
 
 /* Process-start/main-thread assertion; never reset by argv reparsing. */
 static int managed_required;

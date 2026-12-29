@@ -33,6 +33,7 @@
 //节点向index 节点请求地址的频率限制 默认为 20毫秒
 #define GNB_REQUEST_ADDR_LIMIT_USEC     1000*20
 
+#include <stddef.h>
 #define INDEX_ATTACHMENT_SIZE           (4+128)
 
 #pragma pack(push, 1)
@@ -158,11 +159,22 @@ typedef struct _detect_addr_frame_t {
         gnb_uuid_t dst_uuid64;           //目的方的uuid64,可选
         uint64_t src_ts_usec;            //发送方的时间戳
         char text[32];
-        char attachment[INDEX_ATTACHMENT_SIZE];
     } data;
     unsigned char src_sign[ED25519_SIGN_SIZE];
     gnb_uuid_t  node_uuid64;
 }__attribute__ ((__packed__)) detect_addr_frame_t;
+/* 1.6.9.2 signed an extra attachment before the signature. Select the
+ * layout by exact wire size only. Never retry a failed signature as another
+ * version. New requests always use 1.7, replies mirror the verified request. */
+#define GNB_DETECT_169_SIZE (sizeof(detect_addr_frame_t) + INDEX_ATTACHMENT_SIZE)
+static inline int gnb_detect_size_valid(size_t len) {
+    return len == sizeof(detect_addr_frame_t) || len == GNB_DETECT_169_SIZE;
+}
+static inline size_t gnb_detect_signed_size(size_t len) {
+    return sizeof(struct detect_addr_frame_data) +
+           (len == GNB_DETECT_169_SIZE ? INDEX_ATTACHMENT_SIZE : 0);
+}
+
 #define DETECT_ADDR_FRAME_PAYLOAD_SIZE    (sizeof(gnb_payload16_t) + sizeof(detect_addr_frame_t))
 
 #pragma pack(pop)

@@ -37,7 +37,7 @@ class Workflow(unittest.TestCase):
 
     def cmd(self, *args, fail=False, **kwargs):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MAKE"))
-               and k not in ("FILE", "SOURCE", "ALLOW_DELETE")}
+               and k not in ("FILE", "SOURCE", "ALLOW_DELETE", "FROM_INTEGRATION")}
         result = subprocess.run(args, cwd=self.repo, text=True, env=dict(env, **kwargs),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(result.returncode != 0, fail, result.stdout)
@@ -55,6 +55,11 @@ class Workflow(unittest.TestCase):
             for p, text in self.files.items():
                 z.writestr("opengnb/" + p, text)
         return self.cmd("make", "upstream-import", FILE=str(self.archive), **kwargs)
+
+    def test_modified_translation_still_checked(self):
+        self.files["gnb_config/i18n/en.sh"] = 'T3_LBL_PA' + 'SSCODE="' + 'x'*16 + '"\n'
+        self.assertIn("A1", self.snapshot(fail=True))
+        self.assertEqual(self.rev("vendor/dev"), self.old)
 
     def test_merge(self):
         self.files["version"] = "next\n"
@@ -74,6 +79,26 @@ class Workflow(unittest.TestCase):
         self.cmd("git", "merge", "--ff-only", "integration/opengnb-" + new[:12])
         self.assertIn("已合入", self.cmd("make", "upstream-diff"))
         self.assertEqual((self.repo / "src/gnb.h").read_text(), "product\n")
+
+    def test_next_snapshot_before_main_merge(self):
+        self.files["version"] = "dev1\n"
+        self.snapshot()
+        first = self.rev("vendor/dev")
+        self.cmd("make", "upstream-merge", FROM_INTEGRATION="1", fail=True)
+        self.cmd("make", "upstream-merge")
+        self.cmd("git", "commit", "-qm", "first dev")
+        previous = self.rev("HEAD")
+        self.files["version"] = "dev2\n"
+        self.snapshot()
+        second = self.rev("vendor/dev")
+        preview = self.cmd("make", "upstream-diff", FROM_INTEGRATION="1")
+        self.assertIn("base " + first[:12], preview)
+        self.cmd("make", "upstream-merge", FROM_INTEGRATION="1")
+        self.assertEqual(self.rev("MERGE_HEAD"), second)
+        self.assertEqual(self.rev("HEAD"), previous)
+        self.assertEqual(self.rev("main"), self.main)
+        self.cmd("git", "merge", "--abort")
+        self.assertEqual(self.rev("HEAD"), previous)
 
     def test_conflict(self):
         self.files["src/gnb.h"] = "author\n"

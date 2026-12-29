@@ -15,6 +15,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <stddef.h>
@@ -35,7 +36,7 @@ char * check_domain_name(char *host_string) {
         if ( '.' == host_string[i] ) {
             continue;
         }
-        if ( host_string[i] >= 'a' && host_string[i] <= 'z' ) {
+        if ( (host_string[i] >= 'a' && host_string[i] <= 'z') || (host_string[i] >= 'A' && host_string[i] <= 'Z') ) {
             return host_string;
         }
     }
@@ -60,6 +61,69 @@ int gnb_test_field_separator(char *config_string) {
         }
     }
     return GNB_CONF_FIELD_SEPARATOR_TYPE_ERROR;
+}
+
+int gnb_parse_route4_config_line(const char *line_buffer, gnb_uuid_t *uuid64_out, char *ipv4_str_out, uint32_t *addr4_out, uint32_t *netmask_out, int *prefix_len_out) {
+    gnb_uuid_t uuid64 = 0;
+    char ipv4_string[INET_ADDRSTRLEN + 1];
+    char mask_string[INET_ADDRSTRLEN + 1];
+    uint32_t addr4 = 0;
+    uint32_t netmask = 0;
+    int prefix_len = -1;
+    int num = 0;
+
+    memset(ipv4_string, 0, sizeof(ipv4_string));
+    memset(mask_string, 0, sizeof(mask_string));
+
+    if ( NULL != strchr(line_buffer, '|') ) {
+        num = sscanf(line_buffer, "%llu|%15[^|/]|%15[^|]", &uuid64, ipv4_string, mask_string);
+        if ( 2 == num ) {
+            num = sscanf(line_buffer, "%llu|%15[^|/]/%15[^|]", &uuid64, ipv4_string, mask_string);
+        }
+    } else if ( NULL != strchr(line_buffer, '/') ) {
+        num = sscanf(line_buffer, "%llu/%15[^/]/%15[^/]", &uuid64, ipv4_string, mask_string);
+    } else {
+        return -1;
+    }
+
+    if ( 3 != num ) {
+        return -1;
+    }
+    if ( 1 != inet_pton(AF_INET, ipv4_string, (struct in_addr *)&addr4) ) {
+        return -1;
+    }
+
+    char *p_mask = mask_string;
+    if ( '/' == p_mask[0] ) {
+        p_mask++;
+    }
+
+    if ( NULL != strchr(p_mask, '.') ) {
+        if ( 1 != inet_pton(AF_INET, p_mask, (struct in_addr *)&netmask) ) {
+            return -1;
+        }
+        prefix_len = gnb_netmask_to_prefix_len(netmask);
+        if ( prefix_len < 0 ) {
+            return -1;
+        }
+    } else {
+        char *endptr = NULL;
+        long val = strtol(p_mask, &endptr, 10);
+        if ( '\0' == *p_mask || NULL == endptr || '\0' != *endptr || val < 0 || val > 32 ) {
+            return -1;
+        }
+        prefix_len = (int)val;
+        netmask = gnb_prefix_len_to_netmask(prefix_len);
+    }
+
+    *uuid64_out     = uuid64;
+    *addr4_out      = addr4;
+    *netmask_out    = netmask;
+    *prefix_len_out = prefix_len;
+    if ( NULL != ipv4_str_out ) {
+        snprintf(ipv4_str_out, INET_ADDRSTRLEN, "%s", ipv4_string);
+    }
+    return 0;
 }
 
 /*
@@ -106,16 +170,20 @@ void gnb_setup_listen_addr_port(char *listen_address_string, uint16_t *port_ptr,
         }
         p++;
     }
+    char *copy_end = host_string_end;
+    if ( AF_INET6 == addr_type && host_string_end > pb && ']' == *(host_string_end - 1) ) {
+        copy_end = host_string_end - 1;
+    }
     p = pb;
     for ( i=0; i<sockaddress_string_len; i++ ) {
-        if( p == host_string_end ) {
+        if ( p == copy_end ) {
             break;
         }
         listen_address_string[i] = *p;
         p++;
     }
     listen_address_string[i] = '\0';
-    p++;
+    p = host_string_end + 1;
     *port_ptr = strtoul(p, NULL, 10);
     return;
 }

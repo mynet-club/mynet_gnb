@@ -247,29 +247,29 @@ dump_all_node:
         }
 
         p = line_string;
-        wlen = 0;
+        line_string[0] = '\0';
         line_string_len = LINE_SIZE;
-        for ( j=0; j<GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE; j++ ) {
-            wlen = snprintf(p, line_string_len-wlen, "%llu,", node->unified_forwarding_node_array[j].uuid64);
-            line_string_len -= wlen;
-            if ( line_string_len <= 16 ) {
+        for ( j = 0; j < GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE; j++ ) {
+            wlen = snprintf(p, (size_t)line_string_len, "%llu,", node->unified_forwarding_node_array[j].uuid64);
+            if ( wlen < 0 || wlen >= line_string_len ) {
                 break;
             }
+            line_string_len -= wlen;
             p += wlen;
         }
 
         printf("unified node:  %s\n", line_string);
 
         p = line_string;
-        wlen = 0;
+        line_string[0] = '\0';
         line_string_len = LINE_SIZE;
-
-        for ( j=0; j<UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE; j++ ) {
-            wlen = snprintf(p, line_string_len-wlen, "%"PRIu64",", node->unified_forwarding_recv_seq_array[j]);
-            line_string_len -= wlen;
-            if ( line_string_len <= 16 ) {
+        for ( j = 0; j < UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE; j++ ) {
+            wlen = snprintf(p, (size_t)line_string_len, "%llu,", (gnb_uint64_t)node->unified_forwarding_recv_seq_array[j]);
+            if ( wlen < 0 || wlen >= line_string_len ) {
                 break;
             }
+            line_string_len -= wlen;
+            p += wlen;
         }
         printf("unified_forwarding_recv_seq_array:  %s\n", line_string);
     }

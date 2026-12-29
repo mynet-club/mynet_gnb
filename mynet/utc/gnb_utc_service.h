@@ -4,7 +4,6 @@
 #define GNB_UTC_TEXT_MAX 131072
 #define GNB_UTC_TOKEN_MAX 64
 #define GNB_UTC_DIR_MAX 4096
-#define GNB_UTC_PATH_MAX 4352
 #define GNB_UTC_UR_SERVER 0x100u /* incompatible opaque UR forwarding */
 #define GNB_UTC_REQUIRED 0x200u /* launcher knows this instance was managed */
 /* The manager is single-writer; only its policy table is shared with workers. */

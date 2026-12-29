@@ -3,7 +3,7 @@
 help:
 	@echo 'make upstream-{fetch,compare,import,diff,merge,test,verify}  (docs/upstream.md)'
 	@echo 'Platform build: make -f Makefile.<platform>'
-export FILE SOURCE ALLOW_DELETE
+export FILE SOURCE ALLOW_DELETE FROM_INTEGRATION
 upstream-fetch:
 	git fetch --no-tags upstream refs/heads/master:refs/remotes/upstream/master
 upstream-compare:

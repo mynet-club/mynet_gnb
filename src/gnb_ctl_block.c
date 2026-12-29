@@ -38,43 +38,39 @@ ssize_t gnb_ctl_file_size(const char *filename) {
 }
 
 /*
-┌──────────────┬────────────────────────┐
-│              │16bytes file_magic_number│
-│entry_table256├────────────────────────┤
-│              │     block2_offset      │
-│ 64bit * 256  │────────────────────────┤
-│              │     block3_offset      │
-│              │────────────────────────┤
-│              │     block4_offset      │
-│              │────────────────────────┤
-│              │     block5_offset      │
-│              │────────────────────────┤
-│              │     block6_offset      │
-│              │────────────────────────┤
-│              │      ... ... ...       │
-│              │────────────────────────┤
-│              │     block255_offset    │
-├──────────────┼────────────────────────┤
-│              │       block size       │
-│    block2    ├────────────────────────┤
-│              │     magic_number       │
-├──────────────┼────────────────────────┤
-│              │       block size       │
-│    block3    ├────────────────────────┤
-│              │       conf_zone        │
-├──────────────┼────────────────────────┤
-│              │       block size       │
-│    block4    ├────────────────────────┤
-│              │       core_zone        │
-├──────────────┼────────────────────────┤
-│              │       block size       │
-│    block5    ├────────────────────────┤
-│              │      status_zone       │
-├──────────────┼────────────────────────┤
-│              │       block size       │
-│    block6    ├────────────────────────┤
-│              │       node_zone        │
-└──────────────┴────────────────────────┘
+┌──────────────┬─────────────────────────────────────────────────────────────┐
+│              │ 16 bytes file_magic_number                                  │
+│entry_table256├─────────────────────────────────────────────────────────────┤
+│              │ block2_offset .. block6_offset .. block255_offset           │
+│ 64bit * 256  │ (共 2048 bytes, GNB_CTL_ENTRY_TABLE_SIZE)                   │
+├──────────────┼─────────────────────────────────────────────────────────────┤
+│    block2    │ gnb_block64_t (size) | gnb_ctl_magic_number_t               │
+├──────────────┼─────────────────────────────────────────────────────────────┤
+│    block3    │ gnb_block64_t (size) | gnb_ctl_conf_zone_t                  │
+├──────────────┼─────────────────────────────────────────────────────────────┤
+│    block4    │ gnb_block64_t (size) | gnb_ctl_core_zone_t + core_payload   │
+│              ├─────────────────────────────────────────────────────────────┤
+│  core_zone   │  • 元数据 / 密钥 / ifname / wan4&6 / log_ctx_st             │
+│   内部展开    │  • index_address_block / ufwd_address_block                 │
+│              │  • tun_payload_block  (padding + head + MAX_PAYLOAD_BLOCK)  │
+│              │  • inet_payload_block (padding + head + MAX_PAYLOAD_BLOCK)  │
+│              │  • pf_worker_payload_blocks[0] (紧跟 1 + pf_worker_num 槽位):│
+│              │    ┌─────────┬────────────────────────────────────────────┐ │
+│              │    │ 槽位 0  │ primary_worker: [deflated | inflate] (2*S) │ │
+│              │    ├─────────┼────────────────────────────────────────────┤ │
+│              │    │ 槽位 1  │ pf_worker[0]:   [deflated | inflate] (2*S) │ │
+│              │    ├─────────┼────────────────────────────────────────────┤ │
+│              │    │ ...     │ ...                                        │ │
+│              │    ├─────────┼────────────────────────────────────────────┤ │
+│              │    │ 槽位 N  │ pf_worker[N-1]: [deflated | inflate] (2*S) │ │
+│              │    └─────────┴────────────────────────────────────────────┘ │
+│              │    S = ALIGN_UP_8(sizeof(gnb_payload16_t)+payload_block_size)│
+│              │    槽位 k 偏移 = k * 2 * S; inflate = deflated + S          │
+├──────────────┼─────────────────────────────────────────────────────────────┤
+│    block5    │ gnb_block64_t (size) | gnb_ctl_status_zone_t                │
+├──────────────┼─────────────────────────────────────────────────────────────┤
+│    block6    │ gnb_block64_t (size) | gnb_ctl_node_zone_t + node[node_num] │
+└──────────────┴─────────────────────────────────────────────────────────────┘
 */
 uint64_t gnb_ctl_block_size(uint32_t payload_block_size, gnb_uint64_t node_num, uint8_t pf_worker_num) {
 	uint64_t offset;
@@ -83,9 +79,8 @@ uint64_t gnb_ctl_block_size(uint32_t payload_block_size, gnb_uint64_t node_num, 
 	primary_worker 所使用的是 pf_worker_payload_blocks 第1块,后面的块由 pf_worker 依次占用
 	sizeof(gnb_block64_t) * 5 是 share memory 中ctl_block 有5个 zone 的 gnb_block64_t 结构占用的空间
 	*/
-	uint64_t core_payload = (uint64_t)(
-		(sizeof(gnb_payload16_t) + payload_block_size +
-		 sizeof(gnb_payload16_t) + payload_block_size) * (1u + pf_worker_num) );
+	uint64_t one_payload_size = ALIGN_UP_8((uint64_t)sizeof(gnb_payload16_t) + payload_block_size);
+	uint64_t core_payload = one_payload_size * 2u * (1u + pf_worker_num);
 
 	/* entry_table256: 最前面 256 个 uint64_t */
 	offset = (uint64_t)GNB_CTL_ENTRY_TABLE_SIZE;
@@ -123,9 +118,8 @@ gnb_ctl_block_t *gnb_ctl_block_init(gnb_ctl_block_t *ctl_block, void *memory, ui
 
 	uint64_t offset;
 
-	uint64_t core_payload = (uint64_t)(
-		(sizeof(gnb_payload16_t) + payload_block_size +
-		 sizeof(gnb_payload16_t) + payload_block_size) * (1u + pf_worker_num) );
+	uint64_t one_payload_size = ALIGN_UP_8((uint64_t)sizeof(gnb_payload16_t) + payload_block_size);
+	uint64_t core_payload = one_payload_size * 2u * (1u + pf_worker_num);
 
 	gnb_block64_t *block;
 

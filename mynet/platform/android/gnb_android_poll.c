@@ -6,7 +6,7 @@
 void *gnb_android_poll(gnb_worker_t *gnb_worker, gnb_core_t *gnb_core,
                        gnb_pf_core_t *pf_core, int stop_fd,
                        void (*tick)(gnb_core_t *),
-                       void (*handle_udp)(gnb_core_t *, gnb_pf_core_t *, uint8_t, int),
+                       ssize_t (*handle_udp)(gnb_core_t *, gnb_pf_core_t *, uint8_t, int),
                        ssize_t (*handle_tun)(gnb_core_t *, gnb_pf_core_t *)) {
     if ( gnb_core->conf->activate_tun && -1 == gnb_core->tun_fd ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "tun_fd[%d] err\n", gnb_core->tun_fd);

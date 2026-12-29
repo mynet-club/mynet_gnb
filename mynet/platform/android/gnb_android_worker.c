@@ -68,7 +68,7 @@ void gnb_android_stop_workers(gnb_core_t *core, gnb_worker_t **workers, size_t c
         notify_worker(workers[i]);
     }
     for (size_t i = 0; i < count; ++i)
-        if (workers[i]) gnb_worker_wait_worker_stoped(core, workers[i]);
+        if (workers[i]) gnb_worker_wait_worker_stopped(core, workers[i]);
 }
 
 void gnb_android_worker_wait_stopped(gnb_worker_t *worker) {

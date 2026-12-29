@@ -20,18 +20,49 @@
 
 #include <stdint.h>
 
+/*
+ * 统一转发（Unified Forwarding）模块
+ *
+ * 当本节点与目的节点无法直连时，通过“同时与两端连通的第三方节点”进行中继转发：
+ * - 发端在 IP 帧 payload 尾部追加定长脚部（gnb_unified_forwarding_frame_foot_t），
+ *   记录源节点、目的节点、中继节点 ID 与递增序号，并置位 sub_type 标志；
+ * - 中继节点收到后识别目的节点非本机，直接透传给目的节点；
+ * - 目的节点收到后剥离尾部 foot（多路径模式下同时按 seq 滑动窗口去重），再交由后续解包/写 TUN。
+ */
+
 typedef struct _gnb_core_t gnb_core_t;
 typedef struct _gnb_payload16_t gnb_payload16_t;
 typedef struct _gnb_node_t  gnb_node_t;
 typedef struct _gnb_sockaddress_t gnb_sockaddress_t;
+
+/*
+ * TUN 侧单路径统一转发：选定一个中继节点，追加 foot 后发出。
+ * 返回值：> 0（1）表示转发成功；< 0（-1/-2）表示未找到可用中继节点。
+ */
 int gnb_unified_forwarding_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx);
+
+/*
+ * TUN 侧多路径统一转发（SUPER / HYPER 模式）：
+ * - SUPER 模式下非 TCP 流量降级为单路径转发；
+ * - 其余流量先直连目的节点，再并发转发至最多 5 个未过期中继节点。
+ * 返回值：> 0 表示成功转发的中继节点个数（1..5，或降级单路径返回 1）；
+ *         <= 0 表示未成功通过任何中继节点转发（0 或负数错误码）。
+ */
 int gnb_unified_forwarding_with_multi_path_tun(gnb_core_t *gnb_core, gnb_pf_ctx_t *pf_ctx);
-#define UNIFIED_FORWARDING_DROP    -2
-#define UNIFIED_FORWARDING_ERROR   -1
-#define UNIFIED_FORWARDING_TO_TUN   0
-#define UNIFIED_FORWARDING_TO_INET  1
+
+/* INET 侧收包处理返回值 */
+#define UNIFIED_FORWARDING_DROP    -2  /* 静默节点拒绝转发，或多路径重复/过旧序号丢弃 */
+#define UNIFIED_FORWARDING_ERROR   -1  /* 报文长度非法或源/目的节点不存在 */
+#define UNIFIED_FORWARDING_TO_TUN   0  /* 目的为本节点，已剥离 foot，继续进入后续解包写 TUN */
+#define UNIFIED_FORWARDING_TO_INET  1  /* 本节点为中继，已转发给目的节点，流程结束 */
+
+/* 为目的节点挑选或刷新一个未过期的统一转发中继节点 ID */
 void gnb_setup_unified_forwarding_nodeid(gnb_core_t *gnb_core, gnb_node_t *dst_node);
-int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source);
-int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source);
+
+/* INET 侧单路径统一转发收包处理（核验来源节点已认证 IP 后中继转发，或目的为本机时更新回程中继并剥离 foot） */
+int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source_node_addr);
+
+/* INET 侧多路径统一转发收包处理（核验来源节点已认证 IP 后中继转发，或目的为本机时按 src_node 去重并剥离 foot） */
+int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload, gnb_sockaddress_t *source_node_addr);
 
 #endif

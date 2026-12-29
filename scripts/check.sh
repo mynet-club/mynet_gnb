@@ -125,6 +125,30 @@ test_release_channels() {
     fi
 
     _t=$(mktemp -d) || { bad "通道 ${_ch} 建临时目录失败"; continue; }
+    # Integrated channels carry their changes as commits, without a p1 directory.
+    # Replay the exact delta in a private index and compare every tree entry.
+    if [ "$_pkg" = integrated ]; then
+      _release=$(sh "$_rs" require "$_ch" release_source_commit)
+      if (
+        export GIT_INDEX_FILE="$_t/index"
+        git merge-base --is-ancestor "$_lsc" "$_release" &&
+        git read-tree "$_lsc" &&
+        git diff --binary --no-renames "$_lsc" "$_release" >"$_t/delta" &&
+        git apply --cached --whitespace=nowarn "$_t/delta" &&
+        [ "$(git write-tree)" = "$(git rev-parse "${_release}^{tree}")" ] &&
+        mkdir "$_t/tree" &&
+        git checkout-index --all --prefix="$_t/tree/" &&
+        make -C "$_t/tree/tests" check-proxy
+      ) >"$_t/integrated.log" 2>&1; then
+        ok "通道 ${_ch}：集成提交重建与发行树一致，代理单测通过"
+        _tested=$((_tested+1))
+      else
+        bad "通道 ${_ch}：集成提交重建或代理单测失败"
+        tail -8 "$_t/integrated.log" | sed 's/^/      /'
+      fi
+      rm -rf "$_t"
+      continue
+    fi
     if git cat-file -e "${_lsc}:src/Makefile.inc" 2>/dev/null; then
       _export="${_lsc}:src"
     else

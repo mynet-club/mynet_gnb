@@ -108,31 +108,42 @@ def integrate(action):
     source = os.getenv("SOURCE") or "vendor/dev"
     require(source in ("vendor/dev", "upstream/master"), "SOURCE 必须是 vendor/dev 或 upstream/master")
     tip = resolve(VENDOR if source == "vendor/dev" else RELEASE)
-    main = resolve(MAIN)
-    base = git("merge-base", main, tip)
-    print(f"main {main[:12]}  {source} {tip[:12]}  base {base[:12]}", flush=True)
+    # Keep main as the default. Continuing a reviewed Dev line is explicit.
+    start_ref = MAIN
+    if os.getenv("FROM_INTEGRATION") == "1":
+        start_ref = git("symbolic-ref", "HEAD")
+        require(source == "vendor/dev" and start_ref.startswith("refs/heads/integration/opengnb-"),
+                "增量同步只支持当前 integration/opengnb-* 分支与 vendor/dev")
+    start = resolve(start_ref)
+    label = start_ref[len("refs/heads/"):]
+    base = git("merge-base", start, tip)
+    print(f"{label} {start[:12]}  {source} {tip[:12]}  base {base[:12]}", flush=True)
+    if start_ref != MAIN:
+        previous = start_ref.split("integration/opengnb-", 1)[1]
+        require(len(previous) == 12 and all(c in "0123456789abcdef" for c in previous)
+                and base.startswith(previous), "上次集成的作者提交与分支名不匹配，请核对历史")
     if base == tip:
         print("已合入，无待合并提交")
         return
     if action == "diff":
-        print(git("log", "--oneline", main + ".." + tip))
+        print(git("log", "--oneline", start + ".." + tip))
         print(git("diff", "--stat", base, tip))
         def changed(rev):
             return set(git("diff", "--name-only", "--no-renames", base, rev).splitlines())
-        print("双方修改", sorted(changed(main) & changed(tip)), flush=True)
-        preview = subprocess.run(["git", "merge-tree", "--write-tree", main, tip], cwd=ROOT)
+        print("双方修改", sorted(changed(start) & changed(tip)), flush=True)
+        preview = subprocess.run(["git", "merge-tree", "--write-tree", start, tip], cwd=ROOT)
         require(preview.returncode == 0, "试合并未通过，请检查上面的冲突或 Git 错误")
         print("试合并通过")
         return
-    require(git("symbolic-ref", "HEAD") == MAIN and not git("status", "--porcelain"),
-            "请从干净的 main 启动")
+    require(git("symbolic-ref", "HEAD") == start_ref and not git("status", "--porcelain"),
+            f"请从干净的 {label} 启动")
     branch = "integration/opengnb-" + tip[:12]
     if git("branch", "--list", branch):
-        require(resolve("refs/heads/" + branch) == main,
+        require(resolve("refs/heads/" + branch) == start,
                 f"{branch} 已含独立提交，请先检查该分支")
         git("switch", branch)
     else:
-        git("switch", "-c", branch, main)
+        git("switch", "-c", branch, start)
     print(branch, "合并后请审查并运行 make upstream-verify，取消用 git merge --abort", flush=True)
     subprocess.run(["git", "merge", "--no-ff", "--no-commit", tip], cwd=ROOT, check=True)
 

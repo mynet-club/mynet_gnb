@@ -89,6 +89,7 @@ static void gnb_es_upnp_em(gnb_es_ctx *es_ctx, gnb_conf_t *conf, gnb_log_ctx_t *
     switch (r) {
     case 0:
         GNB_LOG1(log, GNB_LOG_ID_ES_UPNP, "UPNPC UPNP_GetValidIGD NO IGD found\n");
+        freeUPNPDevlist(devlist);
         GNB_SLEEP_MILLISECOND(300 * 1000);
         return;
     case 1:
