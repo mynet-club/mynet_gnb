@@ -75,7 +75,9 @@ def monitor(ns, processes):
             break
         if any(p.poll() is not None for p in workers):
             raise RuntimeError("driver stopped")
-        if changes and elapsed >= changes[0][0] + (0 if changes[0][1] else 12):
+        if changes and elapsed >= changes[0][0] + (
+            0 if changes[0][1] else int(os.getenv("CUT_SECONDS", "12"))
+        ):
             _, down = changes.pop(0)
             sp.run(
                 ["ip", "link", "set", "router1", "down" if down else "up"], check=True
@@ -106,9 +108,14 @@ if __name__ == "__main__":
     original = nat.check_path
     nat.check_path = monitor
     processes = []
+    exit_code = 0
+    run_started = time.monotonic()
     with tempfile.TemporaryDirectory() as root:
         try:
             nat.run(Path(left).resolve(), Path(right).resolve(), Path(root), processes)
+        except BaseException:
+            exit_code = 1
+            raise
         finally:
             for p in reversed(processes):
                 p.terminate()
@@ -117,3 +124,4 @@ if __name__ == "__main__":
                 except sp.TimeoutExpired:
                     p.kill()
                     p.wait()
+            record(event="exit", rc=exit_code, elapsed=time.monotonic() - run_started)

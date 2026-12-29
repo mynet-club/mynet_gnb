@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$1" && pwd)
+test_method=${3:-testSwitch}
+case "$test_method" in testSwitch|testPathState|testHostSwitch) ;; *) echo "unsupported test method" >&2; exit 2 ;; esac
 ios="$root/mynet_ios"
 g="$root/mynet_gnb_integration"
 tmp=$(mktemp -d)
@@ -20,4 +22,4 @@ cat >>project.yml <<EOF2
 EOF2
 sed -n '/^schemes:/,$p' "$ios/tests/roam-ui/project.yml" >>project.yml
 xcodegen generate
-xcodebuild -scheme Roam -derivedDataPath ./build -destination "platform=iOS,id=${2:?}" -destination-timeout 20 -collect-test-diagnostics never -parallel-testing-enabled NO test
+xcodebuild -scheme Roam -derivedDataPath ./build -destination "platform=iOS,id=${2:?}" -destination-timeout 20 -collect-test-diagnostics never -parallel-testing-enabled NO -only-testing:"RoamUITests/FieldRoam/$test_method" test

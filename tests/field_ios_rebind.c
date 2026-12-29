@@ -2,6 +2,8 @@
 #undef NDEBUG
 #include <assert.h>
 #include <poll.h>
+#include <pthread.h>
+#include <errno.h>
 #include <limits.h>
 #include <time.h>
 #include "gnb_ios_bridge.h"
@@ -34,6 +36,43 @@ static int local_socket(struct sockaddr_in *addr) {
     assert(!getsockname(fd,(struct sockaddr *)addr,&len));
     return fd;
 }
+
+
+static pthread_mutex_t field_path_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t field_path_cond = PTHREAD_COND_INITIALIZER;
+static int field_path_kind = 0; /* 1=Wi-Fi, 2=cellular, 3=other */
+static unsigned long field_path_generation = 0;
+
+void fieldRoamPathUpdate(int wifi, int cellular) {
+    pthread_mutex_lock(&field_path_lock);
+    field_path_kind = wifi ? 1 : cellular ? 2 : 3;
+    unsigned long generation = ++field_path_generation;
+    pthread_cond_broadcast(&field_path_cond);
+    pthread_mutex_unlock(&field_path_lock);
+    printf("FIELD_PATH_SIGNAL wifi=%d cellular=%d generation=%lu\n", wifi, cellular, generation);
+}
+
+static int wait_for_roam_path(int step) {
+    int target = step == 1 ? 2 : 1;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 180;
+    pthread_mutex_lock(&field_path_lock);
+    unsigned long start_generation = field_path_generation;
+    while (field_path_generation == start_generation || field_path_kind != target) {
+        int rc = pthread_cond_timedwait(&field_path_cond, &field_path_lock, &deadline);
+        if (rc == ETIMEDOUT) {
+            pthread_mutex_unlock(&field_path_lock);
+            printf("FIELD_ROAM_WAIT step=%d timeout=1\n", step);
+            return -1;
+        }
+    }
+    printf("FIELD_ROAM_WAIT step=%d target=%d generation=%lu\n", step, target, field_path_generation);
+    pthread_mutex_unlock(&field_path_lock);
+    return 0;
+}
+
+static int wait_for_network_switch(int step) { return wait_for_roam_path(step); }
 
 int runRebind(const char *dir, int (*change)(int)) {
     char prior[PATH_MAX];
@@ -96,4 +135,8 @@ int runRebind(const char *dir, int (*change)(int)) {
     close(pair[0]);close(pair[1]);close(listener);
     close(local_socket(&own));
     return rc;
+}
+
+int runRebindRoam(const char *dir) {
+    return runRebind(dir, wait_for_network_switch);
 }

@@ -27,8 +27,9 @@ def summarize(d, version):
     ups = [e["at"] for e in events if e["event"] == "up"]
     downs = [e["at"] for e in events if e["event"] == "down"]
     samples = [e for e in events if e.get("workers")]
+    end_event = next((e for e in reversed(events) if e.get("event") == "complete"), events[-1])
     print(
-        version, events[-1]["event"], round(events[-1]["elapsed"]), len(ups), "cycles"
+        version, end_event["event"], round(end_event["elapsed"]), len(ups), "cycles"
     )
     for side in range(2):
         stats = [e["workers"][side] for e in samples]
@@ -64,8 +65,8 @@ def summarize(d, version):
             "unrecovered",
             resumed.count(None),
         )
-        if events[-1]["event"] == "complete" and (
-            not responses or events[-1]["at"] - responses[-1][0] > 1
+        if end_event["event"] == "complete" and (
+            not responses or end_event["at"] - responses[-1][0] > 1
         ):
             print("FAIL: no replies in final second")
         if totals:
@@ -80,7 +81,7 @@ def summarize(d, version):
         if responses:
             print(
                 "last reply before observation end (s)",
-                round(events[-1]["at"] - responses[-1][0], 2),
+                round(end_event["at"] - responses[-1][0], 2),
             )
     if version not in ("new", "6e119c2"):
         return

@@ -1,0 +1,24 @@
+name: FieldRoamHost
+options:
+  bundleIdPrefix: club.mynet
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  FieldRoamHost:
+    type: application
+    platform: iOS
+    sources: [FieldRoamHost.swift, ../field_ios_rebind.c]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: club.mynet.fieldtest1701
+        INFOPLIST_KEY_CFBundleDisplayName: Field Roam
+        SWIFT_OBJC_BRIDGING_HEADER: Bridge.h
+        HEADER_SEARCH_PATHS: "$(FIELD_ROAM_SOURCE)/mynet_gnb_integration/src $(FIELD_ROAM_SOURCE)/mynet_gnb_integration/libs $(FIELD_ROAM_SOURCE)/mynet_gnb_integration/mynet/integration $(FIELD_ROAM_SOURCE)/mynet_gnb_integration/mynet/proxy $(FIELD_ROAM_SOURCE)/mynet_gnb_integration/mynet/utc $(FIELD_ROAM_SOURCE)/mynet_gnb_integration/mynet/probe $(FIELD_ROAM_SOURCE)/mynet_ios/native $(FIELD_ROAM_SOURCE)/mynet_utc/include"
+        OTHER_CFLAGS: "-DGNB_IOS_BUILD=1 -UNDEBUG"
+        OTHER_LDFLAGS: "-Wl,-dead_strip $(FIELD_ROAM_LIBRARY) -framework Network -framework Security -lpthread"
