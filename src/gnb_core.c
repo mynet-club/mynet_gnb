@@ -34,6 +34,7 @@
 #endif
 
 #include "gnb.h"
+#include "gnb_core.h"
 #include "gnb_conf_file.h"
 #include "gnb_config_lite.h"
 #include "gnb_tun_drv.h"
@@ -354,6 +355,15 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
 #endif
 
 finish:
+    if (gnb_core->node_nums) {
+        gnb_core->uf_windows = calloc(gnb_core->node_nums, sizeof(*gnb_core->uf_windows));
+        if (!gnb_core->uf_windows || pthread_mutex_init(&gnb_core->uf_receive_lock, NULL)) {
+            free(gnb_core->uf_windows);
+            gnb_core->uf_windows = NULL;
+            gnb_core_release(gnb_core);
+            return NULL;
+        }
+    }
     gnb_extensions_nodes_ready(gnb_core);
     return gnb_core;
 }
@@ -487,6 +497,10 @@ void gnb_core_release(gnb_core_t *gnb_core) {
     gnb_heap_t *heap = gnb_core->heap;
     /* Creation binds UDP before UTC/TUN startup. Failed starts skip stop(). */
     close_core_udp(gnb_core);
+    if (gnb_core->uf_windows) {
+        pthread_mutex_destroy(&gnb_core->uf_receive_lock);
+        free(gnb_core->uf_windows);
+    }
     release_worker(gnb_core->primary_worker);
     if ( gnb_core->conf->public_index_service ) {
         goto PUBLIC_INDEX_RELEASE;

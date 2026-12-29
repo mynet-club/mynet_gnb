@@ -81,7 +81,12 @@ typedef union _gnb_temp_cidr_table_stack_t {
     char block[sizeof(gnb_cidr_route_table_list_t) + sizeof(gnb_cidr_route_table_t) * (GNB_CIDR_MAX_PREFIX_LEN + 1)];
 } gnb_temp_cidr_table_stack_t;
 
+#include <pthread.h>
+#include "gnb_uf_window.h"
+
 typedef struct _gnb_core_t {
+    pthread_mutex_t uf_receive_lock;
+    gnb_uf_window_t *uf_windows;
 #ifndef GNB_NO_PROBE
     struct gnb_probe *probe;
 #endif

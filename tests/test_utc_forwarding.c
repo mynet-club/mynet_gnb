@@ -25,7 +25,10 @@ static struct pollfd receivers[NEXIT];
 static struct sockaddr_in addr[NEXIT];
 static gnb_core_t core;
 static gnb_conf_t conf;
-static gnb_node_t local, dst, via;
+static gnb_node_t local, via;
+static gnb_ctl_block_t ctl;
+static gnb_uf_window_t window;
+#define dst (ctl.node_zone->node[0])
 static gnb_utc_table_t table;
 static unsigned char data[256];
 static gnb_payload16_t *const packet = (void *)data;
@@ -41,6 +44,12 @@ static void setup(void) {
         receivers[i] = (struct pollfd){fd, POLLIN, 0};
     }
     core.conf = &conf;
+    ctl.node_zone = calloc(1, sizeof(*ctl.node_zone) + sizeof(gnb_node_t));
+    assert(ctl.node_zone);
+    core.ctl_block = &ctl;
+    core.node_nums = ctl.node_zone->node_num = 1;
+    core.uf_windows = &window;
+    assert(!pthread_mutex_init(&core.uf_receive_lock, NULL));
     conf.udp_socket_type = GNB_ADDR_TYPE_IPV4;
     conf.udp4_socket_num = 2;
     conf.payload_block_size = 2048;
@@ -267,8 +276,55 @@ static void check_send_status(void) {
     puts("PASS SUPER TCP/UDP local acceptance, no relay, partial and total failure");
 }
 
+static void check_receive_window(void) {
+    uint64_t slots[32] = {0};
+    gnb_uf_window_t rx = {0};
+    assert(!gnb_uf_accept(&rx, slots, 0, 1));
+    for (unsigned i = 0; i < 32; ++i)
+        assert(gnb_uf_accept(&rx, slots, 1000 + i, 10));
+    /* Duplicates and rejected packets never postpone recovery. */
+    assert(!gnb_uf_accept(&rx, slots, 1031, 19));
+    assert(!gnb_uf_accept(&rx, slots, 1, 19));
+    assert(!gnb_uf_accept(&rx, slots, 1031, 20));
+    assert(gnb_uf_accept(&rx, slots, 1, 20));
+    assert(!gnb_uf_accept(&rx, slots, 1, 20));
+    assert(!gnb_uf_accept(&rx, slots, 1031, 20));
+    for (unsigned i = 2; i <= 32; ++i)
+        assert(gnb_uf_accept(&rx, slots, i, 20));
+    assert(!rx.retired);
+    assert(gnb_uf_accept(&rx, slots, 34, 21));
+    assert(gnb_uf_accept(&rx, slots, 33, 21));
+    assert(!gnb_uf_accept(&rx, slots, 1, 21));
+    puts("PASS receive-only rollback, retained duplicates and reordering");
+}
+
+static void check_relay_lifetime(void) {
+    gnb_node_t node = {0};
+    gnb_uf_refresh_candidate(&node, 11, 10);
+    gnb_uf_refresh_candidate(&node, 12, 90);
+    gnb_uf_refresh_candidate(&node, 12, 101);
+    assert(node.unified_forwarding_node_array[0].uuid64 == 11);
+    assert(node.unified_forwarding_node_array[1].last_ts_sec == 101);
+    core.now_time_sec = 190;
+    gnb_setup_unified_forwarding_nodeid(&core, &node);
+    assert(node.unified_forwarding_nodeid == 12);
+    gnb_uf_refresh_candidate(&node, 13, 191);
+    core.now_time_sec = 191;
+    gnb_setup_unified_forwarding_nodeid(&core, &node);
+    assert(node.unified_forwarding_nodeid == 12);
+    core.now_time_sec = 192;
+    gnb_setup_unified_forwarding_nodeid(&core, &node);
+    assert(node.unified_forwarding_nodeid == 13);
+    core.now_time_sec = 282;
+    gnb_setup_unified_forwarding_nodeid(&core, &node);
+    assert(!node.unified_forwarding_nodeid);
+    puts("PASS relay refresh uniqueness, expiry boundary and reselection");
+}
+
 int main(void) {
     setup();
+    check_receive_window();
+    check_relay_lifetime();
     check_cidr();
     check_send_status();
     paths(DIRECT);
@@ -329,6 +385,8 @@ int main(void) {
     gnb_p2p_forward_payload_to_node(&core, &dst, packet);
     expect(DIRECT);
     gnb_utc_destroy(&table);
+    pthread_mutex_destroy(&core.uf_receive_lock);
+    free(ctl.node_zone);
     gnb_heap_release(core.heap);
     free(core.fwdu0_address_ring.address_list);
     for (int i = 0; i < NEXIT; ++i) close(receivers[i].fd);

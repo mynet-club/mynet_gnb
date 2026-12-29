@@ -27,6 +27,26 @@
 #include "gnb_route_frame.h"
 #include "gnb_utc.h"
 
+/* Search the entire table before recycling an earlier expired slot.
+ * Otherwise a second copy of a still-live relay can receive the same frame. */
+void gnb_uf_refresh_candidate(gnb_node_t *dst, uint64_t id, uint64_t now) {
+    gnb_unified_forwarding_node_t *slots = dst->unified_forwarding_node_array;
+    int oldest = 0, vacant = -1;
+    if (!id) return;
+    for (int i = 0; i < GNB_UNIFIED_FORWARDING_NODE_ARRAY_SIZE; ++i) {
+        if (slots[i].uuid64 == id) {
+            slots[i].last_ts_sec = now;
+            return;
+        }
+        if (vacant < 0 && (!slots[i].uuid64 || now - slots[i].last_ts_sec >
+                            GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC)) vacant = i;
+        if (slots[i].last_ts_sec < slots[oldest].last_ts_sec) oldest = i;
+    }
+    int index = vacant >= 0 ? vacant : oldest;
+    slots[index].uuid64 = id;
+    slots[index].last_ts_sec = now;
+}
+
 /*
  * 为目的节点挑选或刷新单路径统一转发中继：
  * - 当前已选中继且在 15 秒有效期内直接沿用；
@@ -56,7 +76,11 @@ void gnb_setup_unified_forwarding_nodeid(gnb_core_t *gnb_core, gnb_node_t *dst_n
 
     if ( select_idx >= 0 ) {
         dst_node->unified_forwarding_nodeid      = dst_node->unified_forwarding_node_array[select_idx].uuid64;
-        dst_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
+        /* A 15 s selection cache must never extend a 90 s advertisement. */
+        uint64_t age = gnb_core->now_time_sec - dst_node->unified_forwarding_node_array[select_idx].last_ts_sec;
+        uint64_t left = GNB_UNIFIED_FORWARDING_NODE_ARRAY_EXPIRED_SEC - age;
+        uint64_t ttl = GNB_UNIFIED_FORWARDING_NODE_EXPIRED_SEC;
+        dst_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec - (left < ttl ? ttl - left : 0);
     } else {
         dst_node->unified_forwarding_nodeid      = 0;
         dst_node->unified_forwarding_node_ts_sec = 0;
@@ -339,49 +363,19 @@ int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t
         }
     }
 
-    /*
-     * 多路径接收去重（按发送方 src_node 独立维护，免排序的 32 槽位滑动窗口）：
-     * - 数组初始全为 0；每收到一个新包时遍历 32 个槽位：
-     *   1. 若 seq 已在数组中：说明更快的路径已经收到过同一份包，直接丢弃；
-     *   2. 同时找出当前数组中的最小值下标 min_seq_idx（窗口内最老的序号，未填满时为 0）；
-     *   3. 若 seq < array[min_seq_idx]：说明比最近收到的 32 个序号里最老的还旧，直接丢弃；
-     *   4. 否则用新到的 seq 覆盖 array[min_seq_idx]（淘汰最老槽位），使窗口自动向前滑动。
-     * - 配合 gnb_node_worker.c:sync_node() 每 10 秒清零最大槽位，防止对端时钟曾跳至未来并重启后窗口永久锁死。
-     * - 设计定论（简化防膨胀）：不在 gnb_node_t 新增字段、不做两阶段解密延后提交、不猜验解密后 IP 帧长度、
-     *   不做 10 秒时钟回拨复位；源地址合法性由 gnb_node_match_verified_ip() 统一把关，时钟异常靠 sync_node() 周期退位自愈。
-     */
-    int max_seq_idx = 0;
-    int min_seq_idx = UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE - 1;
-    int i;
-
-    for ( i = 0; i < UNIFIED_FORWARDING_RECV_SEQ_ARRAY_SIZE; i++ ) {
-        if ( unified_forwarding_seq == src_node->unified_forwarding_recv_seq_array[i] ) {
-            GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*<< Unified Forwarding Multi Path inet in_seq=%llu == recv_seq[%d]=%llu frame drop! *<<\n",
-                     unified_forwarding_seq, i, (gnb_uint64_t)src_node->unified_forwarding_recv_seq_array[i]);
-            return UNIFIED_FORWARDING_DROP;
-        }
-        if ( src_node->unified_forwarding_recv_seq_array[i] > src_node->unified_forwarding_recv_seq_array[max_seq_idx] ) {
-            max_seq_idx = i;
-        }
-        if ( src_node->unified_forwarding_recv_seq_array[i] < src_node->unified_forwarding_recv_seq_array[min_seq_idx] ) {
-            min_seq_idx = i;
-        }
-    }
-
-    if ( unified_forwarding_seq < src_node->unified_forwarding_recv_seq_array[min_seq_idx] ) {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*<< Unified Forwarding Multi Path inet %llu=>%llu=>%llu in_seq=%llu < min_seq=%llu frame drop! *<<\n",
-                 src_nodeid, unified_forwarding_nodeid, dst_nodeid, unified_forwarding_seq, (gnb_uint64_t)src_node->unified_forwarding_recv_seq_array[min_seq_idx]);
-        return UNIFIED_FORWARDING_DROP;
-    }
-
-    if ( unified_forwarding_seq > src_node->unified_forwarding_recv_seq_array[max_seq_idx] ) {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*<< Unified Forwarding multi path inet %llu=>%llu=>%llu in_seq=%llu > max_seq=%llu frame to tun *<<\n",
-                 src_nodeid, unified_forwarding_nodeid, dst_nodeid, unified_forwarding_seq, (gnb_uint64_t)src_node->unified_forwarding_recv_seq_array[max_seq_idx]);
-    } else {
-        GNB_LOG3(gnb_core->log, GNB_LOG_ID_PF, "*<< Unified Forwarding Multi Path inet %llu=>%llu=>%llu in_seq=%llu < max_seq=%llu frame to tun *<<\n",
-                 src_nodeid, unified_forwarding_nodeid, dst_nodeid, unified_forwarding_seq, (gnb_uint64_t)src_node->unified_forwarding_recv_seq_array[max_seq_idx]);
-    }
-    src_node->unified_forwarding_recv_seq_array[min_seq_idx] = unified_forwarding_seq;
+    /* Only verified ingress advances the window. Neither local sends nor
+     * periodic worker ticks can expire a sequence. */
+    if (!gnb_core->uf_windows) return UNIFIED_FORWARDING_DROP;
+    size_t index = src_node - gnb_core->ctl_block->node_zone->node;
+    if (index >= gnb_core->node_nums) return UNIFIED_FORWARDING_DROP;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return UNIFIED_FORWARDING_DROP;
+    pthread_mutex_lock(&gnb_core->uf_receive_lock);
+    int accepted = gnb_uf_accept(&gnb_core->uf_windows[index],
+                                 src_node->unified_forwarding_recv_seq_array,
+                                 unified_forwarding_seq, ts.tv_sec);
+    pthread_mutex_unlock(&gnb_core->uf_receive_lock);
+    if (!accepted) return UNIFIED_FORWARDING_DROP;
 
     /* 仅当经过中继节点转发时才更新回程中继与缓存时间，直发包（unified_forwarding_nodeid == 0）不覆盖 */
     if ( ingress == GNB_UTC_NATIVE && 0 != unified_forwarding_nodeid ) {
