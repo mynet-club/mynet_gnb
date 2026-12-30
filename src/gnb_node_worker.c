@@ -48,6 +48,8 @@
 #include "gnb_unified_forwarding.h"
 #include "ed25519/ed25519.h"
 
+#include "gnb_lan.h"
+
 //节点同步检测的时间间隔
 #define GNB_NODE_SYNC_INTERVAL_TIME_SEC   10
 //对一个node的ping时间间隔
@@ -58,6 +60,7 @@
 #define GNB_UF_NODES_NOTIFY_INTERVAL_SEC  35
 
 typedef struct _node_worker_ctx_t {
+    lan_state *lan;
     gnb_core_t *gnb_core;
     gnb_payload16_t   *node_frame_payload;
     uint64_t now_time_usec;
@@ -72,6 +75,15 @@ typedef struct _node_worker_ctx_t {
     uint64_t last_exit_scan_sec;
     pthread_t thread_worker;
 } node_worker_ctx_t;
+
+#ifdef GNB_IOS_BUILD
+/* Called while the bridge holds the lifetime lock of this core. */
+uint64_t gnb_ios_lan_verified_at(gnb_core_t *c, size_t i) {
+    if (!c || !c->node_worker || !c->node_worker->ctx || i>=c->ctl_block->node_zone->node_num) return 0;
+    lan_state *s=((node_worker_ctx_t *)c->node_worker->ctx)->lan;
+    return s ? __atomic_load_n(&s->marks[i],__ATOMIC_ACQUIRE) : 0;
+}
+#endif
 
 void update_node_crypto_key(gnb_core_t *gnb_core, uint64_t now_sec);
 
@@ -417,6 +429,11 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
         return;
     }
+    /* A LAN hint may reach the native address update only after a local
+     * bilateral proof. Ordinary PING, PONG and all forwarding stay native. */
+    if (node_worker_in_data->payload_st.sub_type==PAYLOAD_SUB_TYPE_LAN_PING &&
+        (node_addr->addr_type!=AF_INET || !lan_accept(gnb_core,node_worker_ctx->lan,src_node,
+            &node_addr->addr.in,node_ping_frame,node_worker_ctx->now_time_sec))) return;
     uint64_t src_ts_usec = gnb_ntohll(node_ping_frame->data.src_ts_usec);
     int64_t latency_usec = node_worker_ctx->now_time_usec - src_ts_usec;
     if (gnb_utc_action(gnb_core, src_uuid64) == GNB_UTC_NATIVE && AF_INET6 == node_addr->addr_type) {
@@ -892,6 +909,7 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&node_worker_ctx->now_time_sec, &node_worker_ctx->now_time_usec);
         update_node_crypto_key(gnb_core, node_worker_ctx->now_time_sec);
+        lan_tick(gnb_core,node_worker_ctx->lan,node_worker_ctx->now_time_sec);
         handle_recv_queue(gnb_core);
 #if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
         if (node_worker_ctx->now_time_sec != last_local_check) {
@@ -940,6 +958,24 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     node_worker_ctx_t *node_worker_ctx =  (node_worker_ctx_t *)gnb_heap_alloc(gnb_core->heap, sizeof(node_worker_ctx_t));
     memset(node_worker_ctx, 0, sizeof(node_worker_ctx_t));
     node_worker_ctx->gnb_core = gnb_core;
+#if !defined(__ANDROID__)
+    if (gnb_core->local_node && !gnb_core->conf->lite_mode && gnb_core->conf->direct_forwarding &&
+        !(gnb_core->local_node->type & GNB_NODE_TYPE_SLIENCE) && gnb_core->conf->udp4_socket_num &&
+        (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4) && gnb_core->conf->conf_dir[0]) {
+        size_t count=gnb_core->ctl_block->node_zone->node_num;
+        node_worker_ctx->lan=calloc(1,sizeof(lan_state)+count*sizeof(lan_peer));
+        if (node_worker_ctx->lan) {
+            node_worker_ctx->lan->fd=-1;
+#ifdef GNB_IOS_BUILD
+            node_worker_ctx->lan->marks=calloc(count,sizeof(uint64_t));
+            if (!node_worker_ctx->lan->marks) {
+                free(node_worker_ctx->lan);
+                node_worker_ctx->lan=NULL;
+            }
+#endif
+        }
+    }
+#endif
     node_worker_ctx->node_frame_payload =  (gnb_payload16_t *)gnb_heap_alloc(gnb_core->heap, gnb_core->conf->payload_block_size);
     node_worker_ctx->node_frame_payload->type = GNB_PAYLOAD_TYPE_NODE;
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_NODE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->node_woker_queue_length);
@@ -952,6 +988,13 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
 
 static void release(gnb_worker_t *gnb_worker) {
     node_worker_ctx_t *node_worker_ctx =  (node_worker_ctx_t *)gnb_worker->ctx;
+    if (node_worker_ctx->lan) {
+        lan_close(node_worker_ctx->lan);
+#ifdef GNB_IOS_BUILD
+        free(node_worker_ctx->lan->marks);
+#endif
+        free(node_worker_ctx->lan);
+    }
 }
 
 static int start(gnb_worker_t *gnb_worker) {

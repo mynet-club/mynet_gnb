@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../m
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_lan_path $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_proxy_multi_exit \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
@@ -70,6 +70,7 @@ $(OUT)/test_proxy_multi_exit: test_proxy_multi_exit.c $(OUT)/proxy_multi_exit.o 
 	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -I../src -I../libs $< $(OUT)/proxy_multi_exit.o -pthread -lm -o $@
 
 check: $(TESTS)
+	$(OUT)/test_lan_path
 	$(OUT)/test_proxy_current
 	$(OUT)/test_utc_forwarding
 	$(OUT)/test_frame_valid
@@ -135,3 +136,12 @@ check-ios-host:
 check-proxy: $(OUT)/test_proxy_current $(OUT)/test_proxy_multi_exit
 	$(OUT)/test_proxy_current
 	$(OUT)/test_proxy_multi_exit
+
+LAN_SRCS := $(addprefix ../src/gnb_,address.c payload16.c hash32.c alloc.c time.c) ../libs/hash/murmurhash.c \
+    $(addprefix ../libs/ed25519/,keypair.c fe.c ge.c sc.c sign.c verify.c) $(UTC_SRCS)
+ifeq ($(shell uname -s),Darwin)
+LAN_FRAMEWORKS := -framework IOKit -framework CoreFoundation
+endif
+$(OUT)/test_lan_path: test_lan_path.c ../src/gnb_node_worker.c $(FORWARD_HDRS) $(LAN_SRCS) | $(OUT)
+	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) \
+		-ffunction-sections -fdata-sections $< $(LAN_SRCS) -pthread $(FORWARD_LD) $(LAN_FRAMEWORKS) -o $@

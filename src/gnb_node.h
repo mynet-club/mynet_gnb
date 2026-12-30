@@ -18,6 +18,10 @@
 #ifndef GNB_NODE_H
 #define GNB_NODE_H
 #include "gnb.h"
+#ifdef GNB_IOS_BUILD
+#define GNB_IOS_LAN_EVIDENCE 1
+uint64_t gnb_ios_lan_verified_at(gnb_core_t *c, size_t i);
+#endif
 void gnb_init_node_key512(gnb_core_t *gnb_core);
 void gnb_add_forward_node_ring(gnb_core_t *gnb_core, gnb_uuid_t uuid64);
 void gnb_add_index_node_ring(gnb_core_t *gnb_core, gnb_uuid_t uuid64);
