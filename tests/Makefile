@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../m
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_lan_path $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_friend_lan $(OUT)/test_lan_path $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_proxy_multi_exit \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
@@ -69,7 +69,11 @@ $(OUT)/proxy_multi_exit.o: ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_proxy.h
 $(OUT)/test_proxy_multi_exit: test_proxy_multi_exit.c $(OUT)/proxy_multi_exit.o Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -I../src -I../libs $< $(OUT)/proxy_multi_exit.o -pthread -lm -o $@
 
+$(OUT)/test_friend_lan: test_friend_lan.c ../src/gnb_friend_lan.h | $(OUT)
+	$(CC) $(CFLAGS) $< -o $@
+
 check: $(TESTS)
+	$(OUT)/test_friend_lan
 	$(OUT)/test_lan_path
 	$(OUT)/test_proxy_current
 	$(OUT)/test_utc_forwarding

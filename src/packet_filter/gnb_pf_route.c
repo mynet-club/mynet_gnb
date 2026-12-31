@@ -16,6 +16,7 @@
 */
 
 #include "gnb.h"
+#include "gnb_friend_lan.h"
 #include "gnb_probe_hooks.h"
 #include "gnb_utc.h"
 #include "gnb_pf.h"
@@ -164,6 +165,10 @@ handle_ip_frame:
     gnb_route_frame_head_t *route_frame_head;
     route_frame_head = (gnb_route_frame_head_t *)pf_ctx->fwd_payload->data;
     //在frame head 中填上magic number,接收方要检验
+    if (gnb_core->friend_lan) {
+        gnb_fl_track(gnb_core->friend_lan, pf_ctx->dst_node->uuid64,
+            ntohl(gnb_core->local_node->tun_addr4.s_addr), ip_frame_head, pf_ctx->ip_frame_size);
+    }
     route_frame_head->magic[0] = 'S';
     route_frame_head->magic[1] = 'U';
     route_frame_head->pf_type_bits = gnb_core->conf->pf_bits;
@@ -523,6 +528,14 @@ static int pf_inet_fwd_cb(gnb_core_t *gnb_core, gnb_pf_t *pf, gnb_pf_ctx_t *pf_c
         return pf_ctx->pf_status;
     }
 
+    if (gnb_core->friend_lan) {
+        if (!pf_ctx->src_node || pf_ctx->src_node == gnb_core->local_node) return GNB_PF_DROP;
+        int access = gnb_fl_check(gnb_core->friend_lan, gnb_core->conf->conf_dir,
+            pf_ctx->src_node->uuid64, ntohl(gnb_core->local_node->tun_addr4.s_addr),
+            pf_ctx->ip_frame, pf_ctx->ip_frame_size, gnb_proxy_ingress_open());
+        if (access < 0) return GNB_PF_DROP;
+        if (access > 0) return GNB_PF_NEXT;
+    }
     //proxy=1 时本节点不受 route.conf 转发白名单限制: 写入 tun 之前不再检查目的 ip 是否登记在 route.conf 中
     if ( gnb_proxy_ingress_open() ) {
         if ( 1==gnb_core->conf->if_dump ) {
