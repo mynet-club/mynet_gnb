@@ -1,7 +1,13 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <direct.h>
+#else
 #include <arpa/inet.h>
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,13 +57,39 @@ static void lease(const char *dir, const char *stamp, long long until) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    char dir[MAX_PATH];
+    assert(GetTempPathA(sizeof(dir), dir) > 0);
+    char temp[MAX_PATH];
+    assert(GetTempFileNameA(dir, "gfl", 0, temp));
+    assert(DeleteFileA(temp) && CreateDirectoryA(temp, NULL));
+    strcpy(dir, temp);
+#else
     char dir[] = "/tmp/gnb-friend-lan-XXXXXX";
     assert(mkdtemp(dir) != NULL);
+#endif
     const char *stamp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     gnb_fl_policy p;
     load_policy(&p, stamp);
     unsigned char frame[28];
     uint32_t local = ip4("10.92.0.1");
+
+    /* Two different overlay prefixes: a host grant must not expose the gateway LAN. */
+    static gnb_fl_policy gateway;
+    assert(gnb_fl_parse(&gateway, "#fl1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 0);
+    assert(gnb_fl_parse(&gateway, "#fl1p:3764021915150630:h:10.182.236.181/32") == 0);
+    assert(gnb_fl_parse(&gateway, "#fl1p:3764021915150630:h:10.182.236.182/32") == -1);
+    assert(gnb_fl_parse(&gateway, "#fl1end:1") == 0);
+    uint64_t friend_id = UINT64_C(3764021915150630);
+    uint32_t router = ip4("10.150.14.227");
+    packet(frame, 28, "10.182.236.181", "10.150.14.227");
+    assert(gnb_fl_check(&gateway, dir, friend_id, router, frame, 28, 0) == 1);
+    packet(frame, 28, "10.182.236.181", "192.168.0.251");
+    assert(gnb_fl_check(&gateway, dir, friend_id, router, frame, 28, 1) == -1);
+    packet(frame, 28, "10.182.236.182", "10.150.14.227");
+    assert(gnb_fl_check(&gateway, dir, friend_id, router, frame, 28, 0) == -1);
+    packet(frame, 28, "10.150.14.226", "10.150.14.227");
+    assert(gnb_fl_check(&gateway, dir, UINT64_C(2392493679188343), router, frame, 28, 0) == 0);
 
     /* No valid lease means no new LAN path. */
     packet(frame, (int)sizeof(frame), "10.92.0.2", "192.168.41.7");
@@ -129,7 +161,17 @@ int main(void) {
     char path[4096];
     snprintf(path, sizeof(path), "%s/friend-lan.lease", dir);
     unlink(path);
-    rmdir(dir);
+    assert(!gnb_fl_publish_ready(&incomplete, dir));
+    assert(gnb_fl_publish_ready(&gateway, dir));
+    assert(gnb_fl_publish_ready(&p, dir));
+    snprintf(path, sizeof(path), "%s/friend-lan.ready", dir);
+    FILE *ready = fopen(path, "rb");
+    char ack[66];
+    assert(ready && fgets(ack, sizeof(ack), ready));
+    assert(!memcmp(ack, p.stamp, 64) && ack[64] == '\n');
+    assert(fclose(ready) == 0);
+    assert(unlink(path) == 0);
+    assert(rmdir(dir) == 0);
     puts("friend LAN admission checks passed");
     return 0;
 }

@@ -79,6 +79,7 @@ $(OUT)/test_friend_lan: test_friend_lan.c ../src/gnb_friend_lan.h | $(OUT)
 	$(CC) $(CFLAGS) $< -o $@
 
 check: $(TESTS)
+	sh test_friend_lan_gate.sh
 	$(OUT)/test_friend_lan
 	$(OUT)/test_android_wifi_proof
 	$(OUT)/test_lan_path

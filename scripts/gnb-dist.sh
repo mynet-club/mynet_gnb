@@ -336,6 +336,9 @@ binary_strings() {
 }
 FEATURES_LINE="$(binary_strings "$GNB_OUT" | grep -F 'Features: proxy' | head -1 || true)"
 if [ "$CHANNEL" = beta ]; then
+    case "$OS" in
+        linux|openwrt|darwin|mingw) sh "$REPO_ROOT/scripts/check-friend-lan.sh" "$GNB_OUT" ;;
+    esac
     # The modular CLI prints the feature list in separate fragments.
     marks=$(binary_strings "$GNB_OUT")
     for fragment in 'Features:' ' probe-v1 probe-v2' ' proxy'; do

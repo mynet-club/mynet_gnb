@@ -85,6 +85,29 @@ static inline int gnb_fl_parse(gnb_fl_policy *p, const char *line) {
     return 0;
 }
 
+/* Only a complete policy loaded by the running driver may be acknowledged.
+ * Never expose a partly written stamp to the Agent. */
+static inline int gnb_fl_publish_ready(const gnb_fl_policy *p, const char *dir) {
+    if (!p || !p->complete) return 0;
+    char path[4096], tmp[4096];
+    int n = snprintf(path, sizeof(path), "%s/friend-lan.ready", dir);
+    if (n < 0 || (size_t)n + 5 > sizeof(tmp)) return 0;
+    memcpy(tmp, path, (size_t)n);
+    memcpy(tmp + n, ".tmp", 5);
+    FILE *ready = fopen(tmp, "wb");
+    if (!ready) return 0;
+    int written = fprintf(ready, "%s\n", p->stamp) == 65;
+    if (fclose(ready)) written = 0;
+#ifdef _WIN32
+    /* CRT rename does not replace an existing receipt. */
+    if (written && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+#else
+    if (written && !rename(tmp, path)) return 1;
+#endif
+    remove(tmp);
+    return 0;
+}
+
 /* Read renewed leases at most once per second per packet worker. A changed
  * policy, missing file or interrupted refresh cannot extend a grant. */
 static inline int gnb_fl_leased(const gnb_fl_policy *p, const char *dir) {
