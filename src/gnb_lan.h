@@ -5,6 +5,31 @@
 #include <ntsecapi.h>
 #endif
 
+#if (defined(GNB_IOS_BUILD) || defined(GNB_OPENWRT_BUILD) || defined(__ANDROID__)) && !defined(GNB_NO_PROBE)
+#include "gnb_lan_hint.h"
+#define GNB_LAN_HINTS 1
+#endif
+
+#ifdef __ANDROID__
+#include "gnb_android_wifi_proof.h"
+#ifdef GNB_WIFI_LABEL_DIAG
+#include <android/log.h>
+/* Private test only. No keys, addresses, user names or packet contents. */
+static void wifi_trace(const gnb_node_t *n, const char *stage) {
+    static unsigned emitted;
+    if (!n || emitted>=320) return;
+    unsigned tail=ntohl(n->tun_addr4.s_addr)&255;
+    if ((tail<181 || tail>184) && tail!=189) return;
+    ++emitted;
+    __android_log_print(ANDROID_LOG_INFO,"WifiProof","peer=%u evidence=%s",tail,stage);
+}
+#define WIFI_TRACE(n,x) wifi_trace((n),(x))
+#else
+#define WIFI_TRACE(n,x) ((void)0)
+#endif
+static pthread_mutex_t wifi_proof_lock=PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 enum { LAN_BEACON=1, LAN_QUERY, LAN_ACK, LAN_PORT=8998 };
 typedef struct {
     struct sockaddr_in dst;
@@ -12,6 +37,12 @@ typedef struct {
     unsigned index, hits;
     uint64_t heard, confirmed, bilateral, challenge, issued, accepted, previous, notified;
     uint64_t remote_challenge, answered;
+#ifdef GNB_LAN_HINTS
+    lan_beacon_hint hint;
+#ifdef __ANDROID__
+    gnb_wifi_proof display;
+#endif
+#endif
 } lan_peer;
 
 typedef struct {
@@ -26,35 +57,85 @@ typedef struct {
     lan_peer peers[];
 } lan_state;
 
-static int lan_allowed(gnb_core_t *c, gnb_node_t *n) {
+static int lan_discovery_peer(gnb_core_t *c, gnb_node_t *n) {
     return n && n!=c->local_node && !(n->type&(GNB_NODE_TYPE_SLIENCE|GNB_NODE_TYPE_STATIC_FWD)) &&
-        !(n->node_relay_mode&GNB_NODE_RELAY_FORCE) && gnb_ext_probe_discovery(c,n->uuid64) &&
+        !(n->node_relay_mode&GNB_NODE_RELAY_FORCE) && gnb_ext_probe_discovery(c,n->uuid64);
+}
+
+static int lan_allowed(gnb_core_t *c, gnb_node_t *n) {
+    return lan_discovery_peer(c,n) &&
         !gnb_utc_managed_peer(c->utc_policy,n->uuid64) && gnb_utc_action(c,n->uuid64)==GNB_UTC_NATIVE;
 }
+
+#if defined(GNB_OPENWRT_BUILD) && defined(GNB_LAN_HINTS)
+#include <time.h>
+/* Only for an ordinary signed PING on a candidate-only bridge. Membership
+ * persists even after an export is released. Use the native action and
+ * the source fence together, under the same lock as policy publication.
+ * The caller repeats this test while holding the lock through sendto. */
+static int lan_candidate_allowed(gnb_core_t *c, gnb_node_t *n, struct sockaddr_in dst) {
+    if (dst.sin_family!=AF_INET || !dst.sin_port || !lan_discovery_peer(c,n)) return 0;
+    if (!c->utc_policy) return 1;
+    struct timespec mono;
+    time_t now=time(NULL);
+    if (now<0 || clock_gettime(CLOCK_MONOTONIC,&mono)) return 0;
+    gnb_utc_endpoint_t source={.family=4,.port=ntohs(dst.sin_port)};
+    memcpy(source.address,&dst.sin_addr,4);
+    gnb_path_lock(c->utc_policy);
+    int allowed=gnb_utc_action(c,n->uuid64)==GNB_UTC_NATIVE &&
+        gnb_utc_accept(c->utc_policy,n->uuid64,&source,now,mono.tv_sec);
+    gnb_path_unlock(c->utc_policy);
+    return allowed;
+}
+#endif
 
 static int lan_private(uint32_t ip) {
     return ip>>24==10 || ip>>20==0xac1 || ip>>16==0xc0a8;
 }
 
-static int lan_valid_net(const lan_net *n) {
+static int lan_valid_subnet(const lan_net *n) {
     uint32_t host=~n->mask;
-    return n->index && lan_private(n->ip) && lan_mac_ok(n->mac) && host>=3 &&
+    return n->index && lan_private(n->ip) && host>=3 &&
         host<=0xffffff && !(host&(host+1)) && (n->ip&host) && (n->ip&host)!=host;
 }
 
+static int lan_valid_net(const lan_net *n) {
+#ifdef GNB_OPENWRT_BUILD
+    if (n->candidate_only) return 0;
+#endif
+    return lan_valid_subnet(n) && lan_mac_ok(n->mac);
+}
+
 /* Reject overlap even if the kernel happened to pick one of the NICs. */
-static const lan_net *lan_match(const lan_state *s, uint32_t ip, unsigned index) {
+static const lan_net *lan_subnet_match(const lan_state *s, uint32_t ip, unsigned index) {
     const lan_net *found=NULL;
     if (!lan_private(ip)) return NULL;
     for (unsigned i=0;i<s->count;i++) {
         const lan_net *n=&s->nets[i];
         if ((ip^n->ip)&n->mask) continue;
-        if (found || n->index!=index || !lan_valid_net(n) || ip==n->ip ||
+        if (found || n->index!=index || !lan_valid_subnet(n) || ip==n->ip ||
             !(ip&~n->mask) || (ip&~n->mask)==~n->mask) return NULL;
         found=n;
     }
     return found;
 }
+
+static const lan_net *lan_match(const lan_state *s, uint32_t ip, unsigned index) {
+    const lan_net *n=lan_subnet_match(s,ip,index);
+    return n && lan_valid_net(n) ? n : NULL;
+}
+
+#ifdef GNB_OPENWRT_BUILD
+static int lan_can_announce(const lan_state *s, const lan_net *net) {
+    if (lan_valid_net(net)) return 1;
+    if (!net->candidate_only || !lan_valid_subnet(net) || !lan_mac_ok(net->mac)) return 0;
+    for (unsigned i=0;i<s->count;i++) {
+        const lan_net *other=&s->nets[i];
+        if (other!=net && !((other->ip^net->ip)&other->mask&net->mask)) return 0;
+    }
+    return 1;
+}
+#endif
 
 static int lan_fresh(uint64_t ts, uint64_t now, unsigned ttl) {
     return ts && now>=ts && now-ts<=ttl;
@@ -82,12 +163,25 @@ static int lan_open(lan_state *s, uint16_t port) {
     if (s->fd<0) return 0;
 #if defined(__APPLE__) && defined(GNB_IOS_BUILD)
     unsigned wifi=if_nametoindex("en0");
-    if (!wifi || setsockopt(s->fd,IPPROTO_IP,IP_BOUND_IF,&wifi,sizeof(wifi))) {
+    if (!wifi || setsockopt(s->fd,IPPROTO_IP,IP_RECVTTL,&on,sizeof(on)) ||
+        setsockopt(s->fd,IPPROTO_IP,IP_BOUND_IF,&wifi,sizeof(wifi))) {
         lan_close(s);
         return 0;
     }
 #endif
 #ifdef IP_PKTINFO
+#ifdef __ANDROID__
+    if (!gnb_android_protect_socket(s->fd)) {
+        lan_close(s);
+        return 0;
+    }
+#endif
+#if defined(GNB_OPENWRT_BUILD) || defined(__ANDROID__)
+    if (setsockopt(s->fd,IPPROTO_IP,IP_RECVTTL,&on,sizeof(on))) {
+        lan_close(s);
+        return 0;
+    }
+#endif
     if (setsockopt(s->fd,SOL_SOCKET,SO_BROADCAST,(void*)&on,sizeof(on)) ||
         setsockopt(s->fd,IPPROTO_IP,IP_PKTINFO,(void*)&on,sizeof(on)) ||
         setsockopt(s->fd,IPPROTO_IP,IP_TTL,(void*)&on,sizeof(on))) {
@@ -113,7 +207,9 @@ static int lan_open(lan_state *s, uint16_t port) {
 }
 
 static void lan_report(gnb_core_t *c, lan_state *s, const char *path) {
-#ifdef GNB_IOS_BUILD
+#ifdef __ANDROID__
+    (void)c; (void)s; (void)path;
+#elif defined(GNB_IOS_BUILD)
     (void)path;
     for (size_t i=0;i<c->ctl_block->node_zone->node_num;i++) {
         const lan_peer *p=&s->peers[i];
@@ -173,6 +269,9 @@ static uint64_t lan_nonce(void) {
 
 static int lan_emit(gnb_core_t *c, lan_state *s, const lan_net *net, gnb_node_t *n,
                     lan_peer *p, unsigned kind, uint64_t nonce) {
+#ifdef GNB_OPENWRT_BUILD
+    if (net->candidate_only && (kind!=LAN_BEACON || p || n || nonce)) return 0;
+#endif
     unsigned char buf[PAYLOAD_DISCOVER_LAN_IN_FRAME_PAYLOAD_SIZE]={0};
     gnb_payload16_t *h=(void*)buf;
     h->type=GNB_PAYLOAD_TYPE_LAN_DISCOVER;
@@ -257,6 +356,10 @@ static int lan_ingress_ok(const lan_net *net, lan_ingress in, const lan_proof *p
         gnb_ntohll(proof->target)==local && in.destination==net->ip;
 }
 
+#ifdef GNB_LAN_HINTS
+static void lan_probe_beacon(gnb_core_t *, gnb_node_t *, struct sockaddr_in);
+#endif
+
 static void lan_receive(gnb_core_t *c, lan_state *s) {
     unsigned char buf[PAYLOAD_DISCOVER_LAN_IN_FRAME_PAYLOAD_SIZE+1];
     gnb_payload16_t *h=(void*)buf;
@@ -271,17 +374,63 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
             !f->data.src_port4 || memcmp(f->data.text,"LAN2",4) ||
             memcmp(&a.sin_addr,f->data.src_addr4,4)) continue;
         uint32_t ip=ntohl(a.sin_addr.s_addr);
-        const lan_net *net=lan_match(s,ip,in.index);
+        const lan_net *net=lan_subnet_match(s,ip,in.index);
         lan_proof proof;
         memcpy(&proof,f->data.attachment,sizeof(proof));
         if (!lan_ingress_ok(net,in,&proof,c->local_node->uuid64) ||
             gnb_determine_subnet4(a.sin_addr,c->local_node->tun_addr4,c->local_node->tun_netmask_addr4)) continue;
+        int strict=lan_valid_net(net);
+#ifdef GNB_LAN_HINTS
+        if (!strict && (proof.kind!=LAN_BEACON || in.ttl!=1)) continue;
+#else
+        if (!strict) continue;
+#endif
         uint64_t id=gnb_ntohll(f->data.src_uuid64);
         gnb_node_t *n=GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,id);
-        if (!lan_allowed(c,n) || memcmp(n->key512,f->data.src_key512,64) ||
+        a.sin_port=f->data.src_port4;
+#if defined(GNB_OPENWRT_BUILD) && defined(GNB_LAN_HINTS)
+        if (net->candidate_only) {
+            if (!lan_candidate_allowed(c,n,a)) continue;
+        } else
+#endif
+        if (!lan_allowed(c,n)) {
+#ifdef __ANDROID__
+            WIFI_TRACE(n,"policy-rejected");
+#endif
+            continue;
+        }
+        if (memcmp(n->key512,f->data.src_key512,64) ||
             !ed25519_verify(f->src_sign,(void*)&f->data,sizeof(f->data),n->public_key)) continue;
         lan_peer *p=&s->peers[n-c->ctl_block->node_zone->node];
-        a.sin_port=f->data.src_port4;
+#ifdef GNB_LAN_HINTS
+        if (!strict) {
+#ifdef GNB_OPENWRT_BUILD
+            if (!net->candidate_only || !lan_mac_ok(net->mac) || !lan_neighbor(net,ip,proof.mac)) continue;
+#elif defined(__ANDROID__)
+            if (net->mask<0xffff0000u) continue;
+#else
+            if (!lan_ios_source(net,ip)) continue;
+#endif
+            uint64_t stamp=gnb_ntohll(f->data.src_ts_usec), observed=gnb_timestamp_usec();
+#ifdef __ANDROID__
+            lan_beacon_hint prev=p->hint;
+#endif
+            int probe=lan_beacon_observe(&p->hint,ip,a.sin_port,proof.mac,stamp,observed);
+#ifdef __ANDROID__
+            /* A signed, non-replayed directed Wi-Fi broadcast can refresh the
+             * UI independently of the probe cooldown. No LAN_PING or mark. */
+            if (p->hint.stamp==prev.stamp) { WIFI_TRACE(n,"stale-beacon"); continue; }
+            if (!lan_android_source(net,ip)) { WIFI_TRACE(n,"route-mismatch"); continue; }
+            WIFI_TRACE(n,"signed-beacon");
+            int same=prev.ip==ip && prev.port==a.sin_port && !memcmp(prev.mac,proof.mac,6);
+            pthread_mutex_lock(&wifi_proof_lock);
+            gnb_wifi_beacon(&p->display,net->ip,ip,observed,same);
+            pthread_mutex_unlock(&wifi_proof_lock);
+#endif
+            if (probe) lan_probe_beacon(c,n,a);
+            continue;
+        }
+#endif
         int same=p->index==net->index && !gnb_cmp_sockaddr_in(&p->dst,&a) && !memcmp(p->mac,proof.mac,6);
         if (proof.kind==LAN_BEACON) {
             if (!same) {
@@ -325,7 +474,13 @@ static void lan_tick(gnb_core_t *c, lan_state *s, uint64_t now) {
     unsigned count=disabled ? 0 : lan_interfaces(nets,32);
     if (resume || disabled || count!=s->count || memcmp(nets,s->nets,count*sizeof(*nets))) {
         lan_close(s);
+#ifdef __ANDROID__
+        pthread_mutex_lock(&wifi_proof_lock);
+#endif
         memset(s->peers,0,c->ctl_block->node_zone->node_num*sizeof(lan_peer));
+#ifdef __ANDROID__
+        pthread_mutex_unlock(&wifi_proof_lock);
+#endif
         memcpy(s->nets,nets,sizeof(nets));
         s->count=count;
         s->announce=0;
@@ -339,7 +494,11 @@ static void lan_tick(gnb_core_t *c, lan_state *s, uint64_t now) {
     if (!lan_fresh(s->announce,now,5)) {
         for (unsigned i=0;i<count;i++) {
             lan_net *net=&s->nets[i];
+#ifdef GNB_OPENWRT_BUILD
+            if (!lan_can_announce(s,net)) continue;
+#else
             if (!lan_valid_net(net)) continue;
+#endif
             struct in_addr local={.s_addr=htonl(net->ip)};
             if (!gnb_determine_subnet4(local,c->local_node->tun_addr4,c->local_node->tun_netmask_addr4))
                 lan_emit(c,s,net,NULL,NULL,LAN_BEACON,0);

@@ -156,6 +156,17 @@ static int write_file(gnb_utc_service_t *s, const char *name, const char *b) {
         if (n <= 0) goto done;
         used += (size_t)n;
     }
+    /* Only the live status heartbeat is disposable. Publish atomically without
+     * forcing a filesystem journal commit on each poll. Keep the managed
+     * marker and all state replicas on the durable path below. */
+    if (!strcmp(name, "utc.status")) {
+        int failed = close(fd);
+        if (failed || IO_EVENT(name, "after-write") || rename(temporary, file)) {
+            unlink(temporary);
+            return -1;
+        }
+        return IO_EVENT(name, "after-rename") ? -1 : 0;
+    }
     if (IO_EVENT(name, "after-write") || fsync(fd) || IO_EVENT(name, "after-fsync") ||
         rename(temporary, file) || IO_EVENT(name, "after-rename")) goto done;
     dirfd = open(file_directory(s, name), O_RDONLY);

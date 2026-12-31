@@ -32,6 +32,10 @@ void gnb_android_set_ops(const gnb_android_ops_t *ops) {
     hooks = ops ? *ops : (gnb_android_ops_t){0};
 }
 
+int gnb_android_protect_socket(int fd) {
+    return fd >= 0 && hooks.protect_socket && hooks.protect_socket(fd);
+}
+
 void gnb_android_set_tun_fd(int fd) {
     g_android_tun_fd = fd;
     if (hooks.tun_changed) hooks.tun_changed(fd);

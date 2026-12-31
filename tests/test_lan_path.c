@@ -17,6 +17,9 @@ static struct {
     struct sockaddr_in src,dst;
     unsigned ingress;
 } wire;
+#ifdef GNB_OPENWRT_BUILD
+static unsigned mock_ttl=1;
+#endif
 static int direct=1, arp=1;
 static int mock_neighbor(const lan_net *n,uint32_t ip,const unsigned char *mac) {
     return direct && arp && n->index==7 && mac[5]==(ip&255);
@@ -27,6 +30,9 @@ static int mock_recv(int fd,unsigned char *buf,int cap,struct sockaddr_in *a,lan
     assert(n<=cap);
     memcpy(buf,wire.bytes,n);
     *a=wire.src;
+#ifdef GNB_OPENWRT_BUILD
+    in->ttl=mock_ttl;
+#endif
     in->index=wire.ingress;
     in->destination=ntohl(wire.dst.sin_addr.s_addr);
     wire.size=0;
@@ -136,7 +142,83 @@ int main(void) {
     assert(!lan_match(s,0xc0a80201,7) && !lan_match(s,0xc0a80101,8));
     s->nets[1]=s->nets[0];s->nets[1].index=8;s->count=2;
     assert(!lan_match(s,0xc0a80101,7)); /* ambiguous overlapping networks */
+    assert(!lan_subnet_match(s,0xc0a80101,7));
     s->count=1;
+    lan_net saved=s->nets[0];
+#if defined(GNB_OPENWRT_BUILD) && !defined(GNB_NO_PROBE)
+    /* A guest bridge may supply signed hints, never a LAN verdict. */
+    s->nets[0].candidate_only=1;
+    assert(!lan_match(s,0xc0a80101,7) && lan_can_announce(s,s->nets));
+    s->count=2;
+    assert(!lan_can_announce(s,s->nets));
+    s->count=1;
+    assert(!lan_emit(&b.c,s,s->nets,b.peer,p,LAN_QUERY,17));
+    assert(!lan_emit(&b.c,s,s->nets,b.peer,p,LAN_ACK,17));
+    gnb_utc_table_t table;
+    assert(gnb_utc_init(&table)==GNB_UTC_OK);
+    b.c.utc_policy=&table;
+    struct sockaddr_in candidate={.sin_family=AF_INET,.sin_port=htons(9001)};
+    candidate.sin_addr.s_addr=htonl(0xc0a80101u);
+    assert(lan_candidate_allowed(&b.c,b.peer,candidate));
+    gnb_utc_policy_t export={.peer_id=1,.pair_id=17,.pair_gen=1,.mode=GNB_UTC_EXPORT,
+        .expires_at=time(NULL)+120,.endpoint={.family=4,.port=9002,.address={192,168,1,1}}};
+    struct timespec tick;
+    assert(!clock_gettime(CLOCK_MONOTONIC,&tick));
+    export.deadline_tick=tick.tv_sec+120;
+    assert(!gnb_utc_apply(&table,1,&export,1));
+    assert(!lan_candidate_allowed(&b.c,b.peer,candidate));
+    beacon(&a);lan_receive(&b.c,s);assert(!p->hint.stamp);
+    gnb_utc_policy_t native={.peer_id=1,.pair_id=17,.pair_gen=2,.mode=GNB_UTC_DIRECT};
+    assert(!gnb_utc_apply(&table,2,&native,1));
+    assert(gnb_utc_managed_peer(&table,1) && gnb_utc_action(&b.c,1)==GNB_UTC_NATIVE);
+    assert(!lan_allowed(&b.c,b.peer)); /* no strict LAN promotion */
+    struct sockaddr_in retired=candidate;
+    retired.sin_port=htons(9002);
+    assert(!lan_candidate_allowed(&b.c,b.peer,retired));
+    assert(lan_candidate_allowed(&b.c,b.peer,candidate));
+    b.peer->node_relay_mode=GNB_NODE_RELAY_FORCE;
+    assert(!lan_candidate_allowed(&b.c,b.peer,candidate));
+    b.peer->node_relay_mode=0;
+    b.peer->type=GNB_NODE_TYPE_STATIC_FWD;
+    assert(!lan_candidate_allowed(&b.c,b.peer,candidate));
+    b.peer->type=0;
+    mock_ttl=2;
+    beacon(&a);lan_receive(&b.c,s);assert(!p->hint.stamp);
+    mock_ttl=1;arp=0;
+    beacon(&a);lan_receive(&b.c,s);assert(!p->hint.stamp);
+    arp=1;direct=0;
+    beacon(&a);lan_receive(&b.c,s);assert(!p->hint.stamp);
+    direct=1;
+    beacon(&a);wire.bytes[wire.size-1]^=1;lan_receive(&b.c,s);assert(!p->hint.stamp);
+    beacon(&a);lan_receive(&b.c,s);
+    assert(p->hint.stamp && !p->index && !lan_ready(p,100) && !wire.size);
+    b.conf.direct_forwarding=1;
+    b.conf.udp4_socket_num=1;
+    b.c.udp_ipv4_sockets[0]=2;
+    b.ctx.node_frame_payload->type=GNB_PAYLOAD_TYPE_NODE;
+    p->hint.stamp-=5000000; /* simulate the preceding beacon, without sleeping */
+    beacon(&a);lan_receive(&b.c,s);
+    assert(wire.size && wire.dst.sin_port==htons(9001));
+    assert(((gnb_payload16_t*)wire.bytes)->sub_type==PAYLOAD_SUB_TYPE_PING);
+    assert(!p->index && !p->hits && !lan_ready(p,100) && !b.peer->udp_sockaddr4.sin_port);
+    wire.size=0;
+    p->hint.stamp-=5000000;
+    beacon(&a);lan_receive(&b.c,s);assert(!wire.size); /* probe cooldown */
+    assert(!gnb_utc_block_peer(&table,1));
+    assert(!lan_candidate_allowed(&b.c,b.peer,candidate));
+    lan_probe_beacon(&b.c,b.peer,candidate);
+    assert(!wire.size && !lan_ready(p,100));
+    b.c.utc_policy=NULL;
+    gnb_utc_destroy(&table);
+    memset(p,0,sizeof(*p));
+    s->nets[0]=saved;
+#endif
+    memset(s->nets[0].mac,0,6);
+    s->nets[0].mac[0]=2; /* Apple redaction, never a verified neighbour */
+    assert(lan_subnet_match(s,0xc0a80101,7));
+    assert(!lan_match(s,0xc0a80101,7));
+    beacon(&a);lan_receive(&b.c,s);assert(!p->index && !lan_ready(p,s->tick));
+    s->nets[0]=saved;
     beacon(&a);wire.ingress=8;lan_receive(&b.c,s);assert(!p->index);
     beacon(&a);wire.dst.sin_addr.s_addr=htonl(s->nets[0].ip);lan_receive(&b.c,s);assert(!p->index);
     beacon(&a);wire.bytes[wire.size-1]^=1;lan_receive(&b.c,s);assert(!p->index);

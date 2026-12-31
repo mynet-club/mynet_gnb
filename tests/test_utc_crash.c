@@ -14,10 +14,16 @@
 #include <errno.h>
 static unsigned event_count, stop_at;
 static int crash;
+static unsigned status_renames, status_syncs;
+static int reject_status;
 int gnb_utc_test_io_event(const char *name, const char *phase) {
-    (void)phase;
+    if (!strcmp(name, "utc.status")) {
+        if (!strcmp(phase, "after-rename")) ++status_renames;
+        if (!strcmp(phase, "after-fsync") || !strcmp(phase, "after-dirsync")) ++status_syncs;
+        return reject_status && !strcmp(phase, "after-write");
+    }
     /* Best-effort files are outside the managed persistence crash window. */
-    if (!strcmp(name, "utc.status") || !strcmp(name, "utc.identity")) return 0;
+    if (!strcmp(name, "utc.identity")) return 0;
     if (++event_count != stop_at) return 0;
     if (crash) _exit(73);
     errno = EIO; return 1;
@@ -42,6 +48,28 @@ static void cleanup(const char *dir) {
         snprintf(file, sizeof(file), "%s/%s", dir, entry->d_name); assert(!unlink(file));
     }
     closedir(d); assert(!rmdir(dir));
+}
+static void status_is_atomic_and_disposable(void) {
+    char dir[] = "/tmp/gnb-utc-status-XXXXXX", file[1200];
+    struct stat before, after;
+    gnb_utc_service_t *s;
+    assert(mkdtemp(dir));
+    config(dir, 1);
+    status_renames = status_syncs = event_count = stop_at = 0;
+    s = gnb_utc_service_open(dir, 42, 3); assert(s);
+    snprintf(file, sizeof(file), "%s/utc.status", dir);
+    assert(!stat(file, &before) && before.st_size > 0 && status_renames);
+    reject_status = 1;
+    s->last_poll = 0;
+    (void)gnb_utc_service_poll(s);
+    assert(!stat(file, &after) && after.st_ino == before.st_ino);
+    assert(route(s, 7) == GNB_UTC_FORWARD);
+    reject_status = 0;
+    s->last_poll = 0;
+    assert(!gnb_utc_service_poll(s));
+    assert(!stat(file, &after) && after.st_ino != before.st_ino);
+    assert(!status_syncs && status_renames >= 2);
+    gnb_utc_service_close(s); cleanup(dir);
 }
 static void unchanged_pair_survives_io_error(void) {
     char dir[] = "/tmp/gnb-utc-pair-isolation-XXXXXX", text[2048];
@@ -96,6 +124,7 @@ int main(void) {
         if (step == 24) { assert(s->table.config_gen == 2); assert(route(s, 9) == GNB_UTC_BLOCK); }
         gnb_utc_service_close(s); cleanup(dir); ++cases;
     }
+    status_is_atomic_and_disposable();
     unchanged_pair_survives_io_error();
     printf("UTC initial/update persistence error/crash x 24 I/O boundaries x single-replica corruption: %u cases PASS\n", cases);
     return 0;

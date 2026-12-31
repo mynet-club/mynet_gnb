@@ -357,6 +357,11 @@ int main (int argc,char *argv[]) {
 
     es_ctx->resolv_opt  = resolv_opt;
     es_ctx->broadcast_address_opt = broadcast_address_opt;
+#ifdef GNB_OPENWRT_BUILD
+    /* LAN2 in the node worker owns UDP/8998 exclusively. The legacy
+     * service cannot share the port or authenticate LAN2 frames. */
+    if (service_opt) discover_in_lan_opt=0;
+#endif
     es_ctx->discover_in_lan_opt   = discover_in_lan_opt;
     es_ctx->dump_address_opt      = dump_address_opt;
     es_ctx->if_up_opt   = if_up_opt;

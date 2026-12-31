@@ -881,6 +881,19 @@ static void* tun_udp_loop_thread_func(void *data) {
 #endif
 
 #ifdef __UNIX_LIKE_OS__
+#if defined(__linux__) && !defined(__ANDROID__)
+/* Linux accounts twice the requested size for socket overhead. Allow short
+ * scheduling gaps without reserving memory or changing the system cap. */
+static void tune_udp_receive_queue(int fd) {
+    int current = 0;
+    socklen_t len = sizeof(current);
+    const int request = 256 * 1024;
+    if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &current, &len) == 0 &&
+        current < request * 2) {
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &request, sizeof(request));
+    }
+}
+#endif
 static void* tun_udp_loop_thread_func(void *data) {
 #ifdef __ANDROID__
     pthread_setname_np(pthread_self(), "gnb_primary");
@@ -911,6 +924,9 @@ static void* tun_udp_loop_thread_func(void *data) {
     int i;
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
         for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
+#ifdef __linux__
+            tune_udp_receive_queue(gnb_core->udp_ipv6_sockets[i]);
+#endif
             FD_SET(gnb_core->udp_ipv6_sockets[i], &allset);
             if ( gnb_core->udp_ipv6_sockets[i] > maxfd ) {
                 maxfd = gnb_core->udp_ipv6_sockets[i];
@@ -919,6 +935,9 @@ static void* tun_udp_loop_thread_func(void *data) {
     }
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
         for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
+#ifdef __linux__
+            tune_udp_receive_queue(gnb_core->udp_ipv4_sockets[i]);
+#endif
             FD_SET(gnb_core->udp_ipv4_sockets[i], &allset);
             if ( gnb_core->udp_ipv4_sockets[i] > maxfd ) {
                 maxfd = gnb_core->udp_ipv4_sockets[i];

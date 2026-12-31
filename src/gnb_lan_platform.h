@@ -27,11 +27,17 @@ typedef struct {
     uint32_t ip, mask; /* host order */
     unsigned index;
     unsigned char mac[6];
+#ifdef GNB_OPENWRT_BUILD
+    unsigned char candidate_only;
+#endif
 } lan_net;
 
 typedef struct {
     unsigned index;
     uint32_t destination;
+#if defined(GNB_IOS_BUILD) || defined(GNB_OPENWRT_BUILD) || defined(__ANDROID__)
+    unsigned char ttl;
+#endif
 } lan_ingress;
 
 static int lan_mac_ok(const unsigned char *mac) {
@@ -57,6 +63,17 @@ static int lan_device(const char *name) {
     return 0;
 }
 
+static int lan_ether_address(const char *name, unsigned char *mac) {
+    int fd=socket(AF_INET,SOCK_DGRAM,0);
+    if (fd<0) return 0;
+    struct ifreq req={0};
+    snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+    int ok=!ioctl(fd,SIOCGIFHWADDR,&req) && req.ifr_hwaddr.sa_family==ARPHRD_ETHER;
+    if (ok) memcpy(mac,req.ifr_hwaddr.sa_data,6);
+    close(fd);
+    return ok;
+}
+
 static int lan_physical(const char *name, unsigned char *mac) {
     if (!lan_device(name)) {
         /* Accept a Linux LAN bridge only if every port is physical. */
@@ -74,15 +91,36 @@ static int lan_physical(const char *name, unsigned char *mac) {
         closedir(d);
         if (!count) return 0;
     }
-    int fd=socket(AF_INET,SOCK_DGRAM,0);
-    if (fd<0) return 0;
-    struct ifreq req={0};
-    snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
-    int ok=!ioctl(fd,SIOCGIFHWADDR,&req) && req.ifr_hwaddr.sa_family==ARPHRD_ETHER;
-    if (ok) memcpy(mac,req.ifr_hwaddr.sa_data,6);
-    close(fd);
-    return ok;
+    return lan_ether_address(name,mac);
 }
+
+#if defined(GNB_OPENWRT_BUILD) && !defined(GNB_NO_PROBE)
+/* Only the single-port OpenWrt LAN bridge can exchange discovery hints.
+ * Never grant it physical status, even if the neighbour lookup succeeds. */
+static int lan_guest_bridge(const char *name, unsigned char *mac) {
+    if (strcmp(name,"br-lan")) return 0;
+    DIR *d=opendir("/sys/class/net/br-lan/brif");
+    if (!d) return 0;
+    struct dirent *e;
+    int count=0, valid=0;
+    errno=0;
+    while ((e=readdir(d))) {
+        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+        if (++count>1 || strlen(e->d_name)>=IF_NAMESIZE) { valid=0; break; }
+        char path[512], driver[512];
+        snprintf(path,sizeof(path),"/sys/class/net/%s/device/driver",e->d_name);
+        ssize_t len=readlink(path,driver,sizeof(driver)-1);
+        if (len<=0 || len>=(ssize_t)sizeof(driver)-1) break;
+        driver[len]=0;
+        const char *base=strrchr(driver,'/');
+        valid=base && !strcmp(base+1,"virtio_net");
+        errno=0;
+    }
+    int complete=!errno && !e;
+    closedir(d);
+    return complete && count==1 && valid && lan_ether_address(name,mac);
+}
+#endif
 
 static int lan_direct_route(const lan_net *net, uint32_t ip) {
     struct {
@@ -192,6 +230,30 @@ static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *ma
         dl->sdl_len>=8+dl->sdl_nlen+6 && (unsigned char*)dl+dl->sdl_len<=buf.data+size &&
         !memcmp(LLADDR(dl),mac,6);
 }
+#elif defined(__ANDROID__)
+#include "../mynet/platform/android/gnb_android.h"
+
+/* Wi-Fi discovery is receive-only. No synthetic MAC or neighbour verdict. */
+static int lan_physical(const char *name, unsigned char *mac) {
+    (void)mac;
+    return name && !strncmp(name,"wlan",4);
+}
+static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *mac) {
+    (void)net; (void)ip; (void)mac;
+    return 0;
+}
+static int lan_android_source(const lan_net *net, uint32_t ip) {
+    int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+    if (fd<0) return 0;
+    struct sockaddr_in to={.sin_family=AF_INET,.sin_port=htons(8998)};
+    to.sin_addr.s_addr=htonl(ip);
+    struct sockaddr_in local={0};
+    socklen_t len=sizeof(local);
+    int ok=gnb_android_protect_socket(fd) && !connect(fd,(struct sockaddr*)&to,sizeof(to)) &&
+        !getsockname(fd,(struct sockaddr*)&local,&len) && local.sin_addr.s_addr==htonl(net->ip);
+    close(fd);
+    return ok;
+}
 #elif defined(__APPLE__) && defined(GNB_IOS_BUILD)
 #include "gnb_lan_ios.h"
 #elif defined(_WIN32)
@@ -247,7 +309,14 @@ static unsigned lan_interfaces(lan_net *nets, unsigned cap) {
             !(i->ifa_flags&IFF_UP) || !(i->ifa_flags&IFF_RUNNING) ||
             !(i->ifa_flags&IFF_BROADCAST) || (i->ifa_flags&(IFF_LOOPBACK|IFF_POINTOPOINT))) continue;
         lan_net n={0};
-        if (!lan_physical(i->ifa_name,n.mac)) continue;
+        if (!lan_physical(i->ifa_name,n.mac)) {
+#if defined(GNB_OPENWRT_BUILD) && !defined(GNB_NO_PROBE)
+            if (!lan_guest_bridge(i->ifa_name,n.mac)) continue;
+            n.candidate_only=1;
+#else
+            continue;
+#endif
+        }
         n.index=if_nametoindex(i->ifa_name);
         n.ip=ntohl(((struct sockaddr_in*)i->ifa_addr)->sin_addr.s_addr);
         n.mask=ntohl(((struct sockaddr_in*)i->ifa_netmask)->sin_addr.s_addr);
@@ -304,6 +373,16 @@ static int lan_recv(int fd, unsigned char *buf, int capacity, struct sockaddr_in
     int len=recvmsg(fd,&m,0);
     if (len<0 || (m.msg_flags&(MSG_TRUNC|MSG_CTRUNC))) return -1;
     for (struct cmsghdr *h=CMSG_FIRSTHDR(&m);h;h=CMSG_NXTHDR(&m,h)) {
+#if defined(GNB_OPENWRT_BUILD) || defined(__ANDROID__)
+        if (h->cmsg_level==IPPROTO_IP && h->cmsg_type==IP_TTL && h->cmsg_len>=CMSG_LEN(sizeof(int))) {
+            int ttl;
+            memcpy(&ttl,CMSG_DATA(h),sizeof(ttl));
+            in->ttl=ttl==1;
+        }
+#elif defined(__APPLE__) && defined(GNB_IOS_BUILD)
+        if (h->cmsg_level==IPPROTO_IP && h->cmsg_type==IP_RECVTTL && h->cmsg_len>=CMSG_LEN(1))
+            memcpy(&in->ttl,CMSG_DATA(h),1);
+#endif
         if (h->cmsg_level!=IPPROTO_IP || h->cmsg_type!=IP_PKTINFO || h->cmsg_len<CMSG_LEN(sizeof(struct in_pktinfo))) continue;
         struct in_pktinfo info;
         memcpy(&info,CMSG_DATA(h),sizeof(info));

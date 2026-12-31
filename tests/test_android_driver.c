@@ -53,7 +53,10 @@ int main(void) {
         assert(!drv->close_tun(&core) && core.tun_fd == -1);
     }
     assert(current == -1 && changes == 4 && closed == 2 && protected_count == 4);
+    assert(!gnb_android_protect_socket(-1));
+    assert(gnb_android_protect_socket(pair[0]) && protected_count==5);
     gnb_android_set_ops(NULL);
+    assert(!gnb_android_protect_socket(pair[0]));
     close(pair[0]); close(pair[1]);
     puts("PASS standalone Android driver: callback ownership, protect, optional filters and reconnect");
 }

@@ -49,7 +49,7 @@ static int lan_ios_route(const unsigned char *data, size_t left, const lan_net *
     return matches==1;
 }
 
-static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *mac) {
+static int lan_ios_source(const lan_net *net, uint32_t ip) {
     /* Confirm the actual unscoped route source as well as the ARP entry.
      * connect on this datagram socket sends no packet. */
     int fd=socket(AF_INET,SOCK_DGRAM,0);
@@ -61,7 +61,12 @@ static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *ma
     int ok=!connect(fd,(struct sockaddr*)&to,sizeof(to)) &&
         !getsockname(fd,(struct sockaddr*)&local,&len) && local.sin_addr.s_addr==htonl(net->ip);
     close(fd);
-    if (!ok) return 0;
+    return ok;
+}
+
+static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *mac) {
+    if (!lan_ios_source(net,ip)) return 0;
+    int ok;
     int mib[]={CTL_NET,PF_ROUTE,0,AF_INET,NET_RT_FLAGS,0x400};
     size_t size=0;
     if (sysctl(mib,6,NULL,&size,NULL,0) || !size || size>1024*1024) return 0;
@@ -71,3 +76,7 @@ static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *ma
     free(data);
     return ok;
 }
+
+#include "gnb_lan_hint.h"
+typedef lan_beacon_hint lan_ios_hint;
+#define lan_ios_observe lan_beacon_observe

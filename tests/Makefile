@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../m
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_lan_path $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_lan_path $(OUT)/test_android_wifi_proof $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_proxy_multi_exit \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
@@ -69,8 +69,18 @@ $(OUT)/proxy_multi_exit.o: ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_proxy.h
 $(OUT)/test_proxy_multi_exit: test_proxy_multi_exit.c $(OUT)/proxy_multi_exit.o Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -I../src -I../libs $< $(OUT)/proxy_multi_exit.o -pthread -lm -o $@
 
+ifeq ($(shell uname -s),Linux)
+TESTS += $(OUT)/test_lan_openwrt
+endif
+$(OUT)/test_android_wifi_proof: test_android_wifi_proof.c ../src/gnb_android_wifi_proof.h | $(OUT)
+	$(CC) $(CFLAGS) $< -o $@
+
 check: $(TESTS)
+	$(OUT)/test_android_wifi_proof
 	$(OUT)/test_lan_path
+ifeq ($(shell uname -s),Linux)
+	$(OUT)/test_lan_openwrt
+endif
 	$(OUT)/test_proxy_current
 	$(OUT)/test_utc_forwarding
 	$(OUT)/test_frame_valid
@@ -145,3 +155,10 @@ endif
 $(OUT)/test_lan_path: test_lan_path.c ../src/gnb_node_worker.c $(FORWARD_HDRS) $(LAN_SRCS) | $(OUT)
 	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(FORWARD_FLAGS) \
 		-ffunction-sections -fdata-sections $< $(LAN_SRCS) -pthread $(FORWARD_LD) $(LAN_FRAMEWORKS) -o $@
+
+# Exercise the guest bridge with the production probe policy, not GNB_NO_PROBE.
+ifeq ($(shell uname -s),Linux)
+$(OUT)/test_lan_openwrt: test_lan_path.c ../src/gnb_node_worker.c $(FORWARD_HDRS) $(LAN_SRCS) ../mynet/probe/gnb_probe.c | $(OUT)
+	$(CC) $(filter-out -Werror -Wall -Wextra -D_POSIX_C_SOURCE=200809L,$(CFLAGS)) $(filter-out -DGNB_NO_PROBE,$(FORWARD_FLAGS)) -DGNB_OPENWRT_BUILD=1 \
+		-ffunction-sections -fdata-sections $< $(LAN_SRCS) ../mynet/probe/gnb_probe.c -pthread $(FORWARD_LD) -o $@
+endif
