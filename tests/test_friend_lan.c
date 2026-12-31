@@ -56,6 +56,31 @@ static void lease(const char *dir, const char *stamp, long long until) {
     assert(fclose(f) == 0);
 }
 
+/* Optional replay of the Agent renderer's sanitized API fixtures. */
+static void replay(const char *dir, const char *stage, int expected) {
+    const char *fixtures = getenv("MYNET_FRIEND_LAN_POLICY_DIR");
+    if (!fixtures || !*fixtures) return;
+    char path[4096], line[1024];
+    int n = snprintf(path, sizeof(path), "%s/host-%s-2000000000000201.conf", fixtures, stage);
+    assert(n > 0 && (size_t)n < sizeof(path));
+    FILE *f = fopen(path, "r");
+    assert(f);
+    static gnb_fl_policy policy;
+    memset(&policy, 0, sizeof(policy));
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '#') assert(!gnb_fl_parse(&policy, line));
+    }
+    assert(!ferror(f) && fclose(f) == 0 && policy.complete);
+    lease(dir, policy.stamp, (long long)time(NULL) + 90);
+    unsigned char frame[28];
+    packet(frame, 28, "10.92.0.2", "192.168.41.53");
+    assert(gnb_fl_check(&policy, dir, 2000000000000202ULL, ip4("10.92.0.1"), frame, 28, 0) == expected);
+    packet(frame, 28, "10.92.0.2", "192.168.41.54");
+    assert(gnb_fl_check(&policy, dir, 2000000000000202ULL, ip4("10.92.0.1"), frame, 28, 1) == -1);
+    puts("friend LAN API and Agent policy replay passed");
+}
+
 int main(void) {
 #ifdef _WIN32
     char dir[MAX_PATH];
@@ -73,6 +98,19 @@ int main(void) {
     load_policy(&p, stamp);
     unsigned char frame[28];
     uint32_t local = ip4("10.92.0.1");
+
+    replay(dir, "ready", 1);
+    replay(dir, "ended", -1);
+    static gnb_fl_policy single;
+    assert(!gnb_fl_parse(&single, "#fl1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+    assert(!gnb_fl_parse(&single, "#fl1p:7002:h:10.92.0.2/32"));
+    assert(!gnb_fl_parse(&single, "#fl1p:7002:a:192.168.41.53/32"));
+    assert(!gnb_fl_parse(&single, "#fl1end:2"));
+    lease(dir, single.stamp, (long long)time(NULL) + 90);
+    packet(frame, 28, "10.92.0.2", "192.168.41.53");
+    assert(gnb_fl_check(&single, dir, 7002, local, frame, 28, 0) == 1);
+    packet(frame, 28, "10.92.0.2", "192.168.41.54");
+    assert(gnb_fl_check(&single, dir, 7002, local, frame, 28, 1) == -1);
 
     /* Two different overlay prefixes: a host grant must not expose the gateway LAN. */
     static gnb_fl_policy gateway;
@@ -170,6 +208,8 @@ int main(void) {
     assert(ready && fgets(ack, sizeof(ack), ready));
     assert(!memcmp(ack, p.stamp, 64) && ack[64] == '\n');
     assert(fclose(ready) == 0);
+    assert(unlink(path) == 0);
+    snprintf(path, sizeof(path), "%s/friend-lan.host-ready", dir);
     assert(unlink(path) == 0);
     assert(rmdir(dir) == 0);
     puts("friend LAN admission checks passed");

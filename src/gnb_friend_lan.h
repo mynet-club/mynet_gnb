@@ -77,7 +77,7 @@ static inline int gnb_fl_parse(gnb_fl_policy *p, const char *line) {
     } else {
         if ((kind != 'a' && kind != 'r') || !p->count ||
             p->rule[p->count-1].peer != peer ||
-            (bits != 8 && bits != 16 && bits != 24) || !gnb_fl_private(ip)) return -1;
+            (bits != 8 && bits != 16 && bits != 24 && bits != 32) || !gnb_fl_private(ip)) return -1;
     }
     uint32_t mask = UINT32_MAX << (32 - bits);
     if ((ip & mask) != ip || (bits == 8 && (ip >> 24) != 10)) return -1;
@@ -87,10 +87,10 @@ static inline int gnb_fl_parse(gnb_fl_policy *p, const char *line) {
 
 /* Only a complete policy loaded by the running driver may be acknowledged.
  * Never expose a partly written stamp to the Agent. */
-static inline int gnb_fl_publish_ready(const gnb_fl_policy *p, const char *dir) {
+static inline int gnb_fl_write_ready(const gnb_fl_policy *p, const char *dir, const char *name) {
     if (!p || !p->complete) return 0;
     char path[4096], tmp[4096];
-    int n = snprintf(path, sizeof(path), "%s/friend-lan.ready", dir);
+    int n = snprintf(path, sizeof(path), "%s/%s", dir, name);
     if (n < 0 || (size_t)n + 5 > sizeof(tmp)) return 0;
     memcpy(tmp, path, (size_t)n);
     memcpy(tmp + n, ".tmp", 5);
@@ -106,6 +106,13 @@ static inline int gnb_fl_publish_ready(const gnb_fl_policy *p, const char *dir) 
 #endif
     remove(tmp);
     return 0;
+}
+
+/* Preserve the original receipt for older agents. A separate stamp lets
+ * new agents distinguish exact-host support without a version comparison. */
+static inline int gnb_fl_publish_ready(const gnb_fl_policy *p, const char *dir) {
+    return gnb_fl_write_ready(p, dir, "friend-lan.ready") &&
+           gnb_fl_write_ready(p, dir, "friend-lan.host-ready");
 }
 
 /* Read renewed leases at most once per second per packet worker. A changed
