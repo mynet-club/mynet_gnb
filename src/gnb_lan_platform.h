@@ -233,10 +233,20 @@ static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *ma
 #elif defined(__ANDROID__)
 #include "../mynet/platform/android/gnb_android.h"
 
-/* Wi-Fi discovery is receive-only. No synthetic MAC or neighbour verdict. */
+/* Wi-Fi discovery is receive-only. Reject virtual/P2P/hotspot/cellular/USB
+ * interfaces; never grant a neighbour verdict or rely on wlan* alone. */
 static int lan_physical(const char *name, unsigned char *mac) {
     (void)mac;
-    return name && !strncmp(name,"wlan",4);
+    if (!name || !name[0]) return 0;
+    if (!strncmp(name,"p2p-",4) || !strncmp(name,"ap",2) ||
+        !strncmp(name,"swlan",5) || !strncmp(name,"softap",6) ||
+        !strncmp(name,"tun",3) || !strncmp(name,"tap",3) ||
+        !strncmp(name,"ppp",3) || !strncmp(name,"rmnet",5) ||
+        !strncmp(name,"wwan",4) || !strncmp(name,"ccmni",5) ||
+        !strncmp(name,"ncm",3) || !strncmp(name,"rndis",5) ||
+        !strncmp(name,"usb",3) || !strncmp(name,"dummy",5) ||
+        !strcmp(name,"lo")) return 0;
+    return 1;
 }
 static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *mac) {
     (void)net; (void)ip; (void)mac;

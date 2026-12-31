@@ -19,7 +19,7 @@ static void wifi_trace(const gnb_node_t *n, const char *stage) {
     static unsigned emitted;
     if (!n || emitted>=320) return;
     unsigned tail=ntohl(n->tun_addr4.s_addr)&255;
-    if ((tail<181 || tail>184) && tail!=189) return;
+    if ((tail<181 || tail>184) && tail!=189 && tail!=194) return;
     ++emitted;
     __android_log_print(ANDROID_LOG_INFO,"WifiProof","peer=%u evidence=%s",tail,stage);
 }
