@@ -1,4 +1,4 @@
-# Public beta 1.7.0-beta-rc.2 only. main records the historical production rollback.
+# Public beta 1.7.0-beta-rc.3 only. main records the historical production rollback.
 channel|author_identity|local_source_commit|release_source_commit|patch_package|src_version|features_mark|publish|baseline_exception
 main|opengnb/opengnb@1.6.9-4948ca6|4948ca6060e078df31c3a5316e453072d0514196|f5cbfff33a618a14ab3da7ab270768a4a808858f|packages/1.6.8-dev/p1-route-proxy|1.6.9.2|present|production|none
-beta|zip-sha256:8722466b65e7cca8feb02a1f72ebe4df8ddd6e48884bb0e8a77930bad98e04c8|19201a4c2879ee288f963b128dfc73a8ee51e413|ad853e98f7b28eeff2dc7707d35869ce17aef383|integrated|1.7.0-beta-rc.2|present|public-beta|none
+beta|zip-sha256:8722466b65e7cca8feb02a1f72ebe4df8ddd6e48884bb0e8a77930bad98e04c8|19201a4c2879ee288f963b128dfc73a8ee51e413|4626e8ae702ceaecd11e17d23dda8180eccdb877|integrated|1.7.0-beta-rc.3|present|public-beta|none
