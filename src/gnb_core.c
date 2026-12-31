@@ -34,6 +34,7 @@
 #endif
 
 #include "gnb.h"
+#include "gnb_friend_lan.h"
 #include "gnb_core.h"
 #include "gnb_conf_file.h"
 #include "gnb_config_lite.h"
@@ -594,6 +595,20 @@ int gnb_core_start(gnb_core_t *gnb_core) {
     }
     gnb_core->primary_worker->start(gnb_core->primary_worker);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE,"%s start\n", gnb_core->primary_worker->name);
+    if (gnb_core->conf->activate_tun && gnb_core->friend_lan && gnb_core->friend_lan->complete) {
+        char path[4096], tmp[4096];
+        int n = snprintf(path, sizeof(path), "%s/friend-lan.ready", gnb_core->conf->conf_dir);
+        if (n < 0 || (size_t)n + 5 > sizeof(tmp)) return -1;
+        memcpy(tmp, path, (size_t)n);
+        memcpy(tmp + n, ".tmp", 5);
+        FILE *ready = fopen(tmp, "w");
+        int written = ready && fprintf(ready, "%s\n", gnb_core->friend_lan->stamp) == 65;
+        if (ready && fclose(ready)) written = 0;
+        if (!written || rename(tmp, path)) {
+            remove(tmp);
+            GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "cannot publish friend LAN readiness\n");
+        }
+    }
     return 0;
 }
 

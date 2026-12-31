@@ -14,7 +14,7 @@ UTC_HDRS := ../mynet/integration/gnb_managed_state.h ../mynet/utc/gnb_utc.h ../m
 	../libs/ed25519/sha512.h Makefile
 
 ANDROID := ../mynet/platform/android
-TESTS := $(OUT)/test_lan_path $(OUT)/test_android_wifi_proof $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
+TESTS := $(OUT)/test_friend_lan $(OUT)/test_lan_path $(OUT)/test_android_wifi_proof $(OUT)/test_proxy_current $(OUT)/test_utc_forwarding $(OUT)/test_frame_valid $(OUT)/test_android_driver $(OUT)/test_extensions $(OUT)/test_android_poll \
 	$(OUT)/test_proxy_multi_exit \
 	$(OUT)/test_utc_policy \
 	$(OUT)/test_utc_runtime \
@@ -75,7 +75,11 @@ endif
 $(OUT)/test_android_wifi_proof: test_android_wifi_proof.c ../src/gnb_android_wifi_proof.h | $(OUT)
 	$(CC) $(CFLAGS) $< -o $@
 
+$(OUT)/test_friend_lan: test_friend_lan.c ../src/gnb_friend_lan.h | $(OUT)
+	$(CC) $(CFLAGS) $< -o $@
+
 check: $(TESTS)
+	$(OUT)/test_friend_lan
 	$(OUT)/test_android_wifi_proof
 	$(OUT)/test_lan_path
 ifeq ($(shell uname -s),Linux)

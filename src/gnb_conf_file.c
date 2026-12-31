@@ -31,6 +31,7 @@
 #endif
 
 #include "gnb_conf_file.h"
+#include "gnb_friend_lan.h"
 #include "gnb_node.h"
 #include "gnb_keys.h"
 #include "gnb_udp.h"
@@ -46,7 +47,7 @@ void gnb_setup_listen_addr_port(char *listen_address6_string, uint16_t *port_ptr
 int gnb_test_field_separator(char *config_string);
 int gnb_parse_route4_config_line(const char *line_buffer, gnb_uuid_t *uuid64_out, char *ipv4_str_out, uint32_t *addr4_out, uint32_t *netmask_out, int *prefix_len_out);
 
-static int read_config_line(FILE *file, char *line_buffer, size_t line_buffer_size) {
+static int read_config_line_mode(FILE *file, char *line_buffer, size_t line_buffer_size, int policy) {
     while ( NULL != fgets(line_buffer, (int)line_buffer_size, file) ) {
         size_t len = strcspn(line_buffer, "\r\n");
         line_buffer[len] = '\0';
@@ -58,7 +59,7 @@ static int read_config_line(FILE *file, char *line_buffer, size_t line_buffer_si
         while ( ' ' == *p || '\t' == *p ) {
             p++;
         }
-        if ( '\0' == *p || '#' == *p ) {
+        if ( '\0' == *p || ('#' == *p && (!policy || strncmp(p, "#fl1", 4))) ) {
             continue;
         }
         if ( p != line_buffer ) {
@@ -67,6 +68,10 @@ static int read_config_line(FILE *file, char *line_buffer, size_t line_buffer_si
         return 1;
     }
     return 0;
+}
+
+static int read_config_line(FILE *file, char *line, size_t size) {
+    return read_config_line_mode(file, line, size, 0);
 }
 
 static void address_file_config(gnb_core_t *gnb_core)  {
@@ -947,7 +952,19 @@ static void load_route_config(gnb_core_t *gnb_core) {
     }
     char line_buffer[1024+1];
     gnb_core->node_nums = 0;
-    while ( read_config_line(file, line_buffer, sizeof(line_buffer)) ) {
+    while ( read_config_line_mode(file, line_buffer, sizeof(line_buffer), 1) ) {
+        if (!strncmp(line_buffer, "#fl1", 4)) {
+            if (!gnb_core->friend_lan) {
+                gnb_core->friend_lan = gnb_heap_alloc(gnb_core->heap, sizeof(gnb_fl_policy));
+                if (!gnb_core->friend_lan) exit(1);
+                memset(gnb_core->friend_lan, 0, sizeof(gnb_fl_policy));
+            }
+            if (gnb_fl_parse(gnb_core->friend_lan, line_buffer)) {
+                GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "invalid friend LAN policy\n");
+                exit(1);
+            }
+            continue;
+        }
         if ( NULL != check_node_route(line_buffer) ) {
             continue;
         }
@@ -987,6 +1004,10 @@ static void load_route_config(gnb_core_t *gnb_core) {
         } else {
             gnb_add_temp_cidr_routenode_ring(gnb_core, &temp_cidr_stack.list, prefix_len, tun_subnet_addr4, node);
         }
+    }
+    if (ferror(file) || (gnb_core->friend_lan && !gnb_core->friend_lan->complete)) {
+        GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "incomplete route configuration\n");
+        exit(1);
     }
     fclose(file);
     gnb_commit_cidr_route_table_list(gnb_core, &temp_cidr_stack.list);

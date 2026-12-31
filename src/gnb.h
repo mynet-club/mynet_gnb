@@ -85,6 +85,7 @@ typedef union _gnb_temp_cidr_table_stack_t {
 #include "gnb_uf_window.h"
 
 typedef struct _gnb_core_t {
+    struct gnb_fl_policy *friend_lan;
     pthread_mutex_t uf_receive_lock;
     gnb_uf_window_t *uf_windows;
 #ifndef GNB_NO_PROBE
