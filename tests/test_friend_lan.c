@@ -187,6 +187,15 @@ int main(void) {
     lease(dir, expired.stamp, (long long)time(NULL) - 1);
     packet(frame, 28, "10.92.0.2", "192.168.41.7");
     assert(gnb_fl_check(&expired, dir, 7002, local, frame, sizeof(frame), 0) == -1);
+    /* A slow client must use the Agent's local deadline. A raw server
+     * timestamp beyond the local limit must never extend this lease. */
+    static gnb_fl_policy skew;
+    load_policy(&skew, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+    lease(dir, skew.stamp, (long long)time(NULL) + 240);
+    assert(gnb_fl_check(&skew, dir, 7002, local, frame, sizeof(frame), 0) == -1);
+    skew.stamp[0] = 'a';
+    lease(dir, skew.stamp, (long long)time(NULL) + 179);
+    assert(gnb_fl_check(&skew, dir, 7002, local, frame, sizeof(frame), 0) == 1);
     gnb_fl_policy incomplete = {0};
     assert(gnb_fl_parse(&incomplete, "#fl1:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd") == 0);
     assert(gnb_fl_check(&incomplete, dir, 7002, local, frame, sizeof(frame), 0) == -1);
