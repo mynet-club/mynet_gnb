@@ -43,11 +43,13 @@
 #include "ed25519/ed25519.h"
 #include "crypto/xor/xor.h"
 #include "gnb_index_frame_type.h"
+#include "gnb_index_auto.h"
 
 typedef struct _index_service_worker_ctx_t {
     gnb_core_t *gnb_core;
     //注意，lur 中保存的是数据(gnb_key_address_t)拷贝，不是指针
     gnb_lru32_t *lru;
+    gnb_ordinary_service_t *ordinary;
     gnb_payload16_t   *index_frame_payload;
     uint64_t now_time_sec;
     uint64_t now_time_usec;
@@ -450,11 +452,50 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
     );
 }
 
+/* Select exactly one decoder before any payload mutation or cache lookup.
+ * A signed frame never reaches the ordinary decoder, even on verification failure. */
+enum request_mode { REJECT_REQUEST, ORDINARY_REQUEST, SIGNED_REQUEST };
+
+static enum request_mode classify_request(const gnb_payload16_t *p) {
+    const unsigned char *sig;
+    gnb_uuid_t id;
+    unsigned char tag;
+    if (p->sub_type == PAYLOAD_SUB_TYPE_POST_ADDR &&
+        GNB_PAYLOAD16_DATA_SIZE(p) == sizeof(post_addr_frame_t)) {
+        const post_addr_frame_t *f = (const post_addr_frame_t *)p->data;
+        sig = f->src_sign;
+        id = f->node_uuid64;
+        tag = 'p';
+    } else if (p->sub_type == PAYLOAD_SUB_TYPE_REQUEST_ADDR &&
+               GNB_PAYLOAD16_DATA_SIZE(p) == sizeof(request_addr_frame_t)) {
+        const request_addr_frame_t *f = (const request_addr_frame_t *)p->data;
+        sig = f->src_sign;
+        id = f->node_uuid64;
+        tag = 'g';
+    } else {
+        return REJECT_REQUEST;
+    }
+    if (id) return gnb_empty_index_signature(sig) ? REJECT_REQUEST : SIGNED_REQUEST;
+    if (!gnb_empty_index_signature(sig) || p->data[0] != tag ||
+        (p->data[1] != 'a' && p->data[1] != 'b') || p->data[2] || p->data[3]) return REJECT_REQUEST;
+    return ORDINARY_REQUEST;
+}
+
 static void handle_index_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data) {
     gnb_payload16_t *payload = &index_service_worker_in_data->payload_st;
     if ( GNB_PAYLOAD_TYPE_INDEX != payload->type ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "handle_index_frame GNB_PAYLOAD_TYPE_INDEX != payload->type[%x]\n", payload->type);
         return;
+    }
+    index_service_worker_ctx_t *ctx = gnb_core->index_service_worker->ctx;
+    if (ctx->ordinary) {
+        enum request_mode mode = classify_request(payload);
+        if (mode == REJECT_REQUEST) return;
+        if (mode == ORDINARY_REQUEST) {
+            gnb_ordinary_service_receive(ctx->ordinary, index_service_worker_in_data,
+                                         ctx->now_time_sec, ctx->now_time_usec);
+            return;
+        }
     }
     switch( payload->sub_type ) {
         case PAYLOAD_SUB_TYPE_POST_ADDR:
@@ -512,6 +553,9 @@ static void init(gnb_worker_t *gnb_worker, void *ctx) {
     index_service_worker_ctx->index_frame_payload = (gnb_payload16_t *)gnb_heap_alloc(gnb_core->heap, gnb_core->conf->payload_block_size);
     index_service_worker_ctx->index_frame_payload->type = GNB_PAYLOAD_TYPE_INDEX;
     index_service_worker_ctx->lru  = gnb_lru32_create(gnb_core->heap_lru32, gnb_core->conf->index_service_lru_size, sizeof(gnb_key_address_t));
+    if (gnb_core->conf->activate_index_service_worker == GNB_INDEX_SERVICE_AUTO) {
+        index_service_worker_ctx->ordinary = gnb_ordinary_service_create(gnb_core);
+    }
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_service_woker_queue_length);
     memory = gnb_heap_alloc(gnb_core->heap, memory_size);
     gnb_worker->ring_buffer_in = gnb_ring_buffer_fixed_init(memory, GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_service_woker_queue_length);

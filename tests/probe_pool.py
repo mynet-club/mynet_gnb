@@ -9,6 +9,10 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     base = 32000
     setup(root, base, mode != 'plain', 3)
+    if '--auto' in sys.argv:
+        assert mode != 'plain'
+        conf = root/'1/node.conf'
+        conf.write_text(conf.read_text().replace('index-service-worker on', 'index-service-worker auto'))
     policy = root/'index.policy'
     policy.write_text('probe-v1 0 0\n')
     children = []

@@ -35,4 +35,4 @@ $(MYNET_FEATURES):
 
 $(MYNET_HEADER_USERS:.c=.o): $(MYNET_FEATURES) mynet/extensions.list mynet/extensions.mk \
     src/gnb.h src/gnb_worker.h src/gnb_worker_type.h src/gnb_unified_forwarding.h \
-    src/gnb_frame_valid.h src/gnb_index_frame_type.h src/gnb_route_frame.h $(wildcard mynet/integration/*.h mynet/utc/*.h mynet/proxy/*.h)
+    src/gnb_frame_valid.h src/gnb_index_auto.h src/gnb_conf_type.h src/gnb_index_frame_type.h src/gnb_route_frame.h $(wildcard mynet/integration/*.h mynet/utc/*.h mynet/proxy/*.h)

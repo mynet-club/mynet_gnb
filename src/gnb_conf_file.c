@@ -552,12 +552,14 @@ void local_node_file_config(gnb_conf_t *conf) {
             }
         }
         if ( !strncmp(line_buffer, "index-service-worker", sizeof("index-service-worker")-1) ) {
-            num = sscanf(line_buffer, "%32[^ ] %4s", field, value);
+            num = sscanf(line_buffer, "%32[^ ] %255s", field, value);
             if ( 2 != num ) {
                 printf("config %s error in [%s]\n", "index-service-worker", node_conf_file);
                 exit(1);
             }
-            if ( !strncmp(value, "on", sizeof("on")-1) ) {
+            if (!strcmp(field, "index-service-worker") && !strcmp(value, "auto")) {
+                conf->activate_index_service_worker = GNB_INDEX_SERVICE_AUTO;
+            } else if ( !strncmp(value, "on", sizeof("on")-1) ) {
                 conf->activate_index_service_worker = 1;
             } else {
                 conf->activate_index_service_worker = 0;
@@ -838,6 +840,11 @@ void local_node_file_config(gnb_conf_t *conf) {
         }
     }
     fclose(file);
+    if (conf->activate_index_service_worker == GNB_INDEX_SERVICE_AUTO &&
+        (!conf->safe_index || conf->lite_mode || conf->public_index_service)) {
+        fprintf(stderr, "index-service-worker auto requires a full safe-index on node\n");
+        exit(1);
+    }
     if ( 1 == conf->multi_socket ) {
         conf->udp6_socket_num = 1;
         conf->udp4_socket_num = 5;

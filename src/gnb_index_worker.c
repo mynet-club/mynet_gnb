@@ -47,6 +47,7 @@
 #include "ed25519/ed25519.h"
 
 #include "gnb_dual_index.h"
+#include "gnb_index_auto.h"
 
 static void send_post_addr_frame(gnb_worker_t *gnb_index_worker) {
     index_worker_ctx_t *index_worker_ctx = gnb_index_worker->ctx;
@@ -732,6 +733,9 @@ int gnb_ordinary_receive(gnb_core_t *c, gnb_worker_in_data_t *in) {
         gnb_address4_set(&from, &in->node_addr_st.addr.in);
         if (gnb_address_list_find(ctx->ordinary,&from)<0) return 0;
         push_addr_frame_t *f = (push_addr_frame_t *)p->data;
+        /* A shared endpoint also sends signed pushes. Only an empty trailer
+         * belongs to the explicitly configured ordinary peer partition. */
+        if (f->index_node_uuid64 || !gnb_empty_index_signature(f->src_sign)) return 0;
         if (ordinary_peer(ctx,gnb_ntohll(f->data.node_uuid64)) &&
             gnb_ext_probe_discovery(c,gnb_ntohll(f->data.node_uuid64))) handle_index_frame(c,in);
         return 1;

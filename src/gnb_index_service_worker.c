@@ -41,8 +41,9 @@
 #include "gnb_binary.h"
 #include "gnb_worker_queue_data.h"
 #include "gnb_index_frame_type.h"
+#include "gnb_index_auto.h"
 
-typedef struct _index_service_worker_ctx_t {
+typedef struct gnb_ordinary_service {
     gnb_core_t *gnb_core;
     //注意，lur 中保存的是数据(gnb_key_address_t)拷贝，不是指针
     gnb_lru32_t *lru;
@@ -72,16 +73,16 @@ typedef struct _gnb_key_address_t {
     char attachmentb[INDEX_ATTACHMENT_SIZE];  //保存 PAYLOAD_SUB_TYPE_POST_ADDR 的 attachment
 } gnb_key_address_t;
 
-static void send_echo_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigned char *key512, gnb_uuid_t uuid64, gnb_address_t *address);
-static void send_push_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigned char action, unsigned char attachment, unsigned char *src_key, gnb_key_address_t *src_key_address, unsigned char *dst_key, gnb_key_address_t *dst_key_address);
-static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data);
-static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data);
+static void send_echo_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, unsigned char *key512, gnb_uuid_t uuid64, gnb_address_t *address);
+static void send_push_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, unsigned char action, unsigned char attachment, unsigned char *src_key, gnb_key_address_t *src_key_address, unsigned char *dst_key, gnb_key_address_t *dst_key_address);
+static void handle_post_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, gnb_worker_in_data_t *index_service_worker_in_data);
+static void handle_request_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, gnb_worker_in_data_t *index_service_worker_in_data);
 
-static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data) {
+static void handle_post_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, gnb_worker_in_data_t *index_service_worker_in_data) {
     if ( GNB_PAYLOAD16_DATA_SIZE(&index_service_worker_in_data->payload_st) < sizeof(post_addr_frame_t) ) {
         return;
     }
-    index_service_worker_ctx_t *index_service_worker_ctx = gnb_core->index_service_worker->ctx;
+    gnb_core_t *gnb_core = index_service_worker_ctx->gnb_core;
     gnb_key_address_t *key_address;
     post_addr_frame_t *post_addr_frame = (post_addr_frame_t *)&index_service_worker_in_data->payload_st.data;
     gnb_sockaddress_t *sockaddress = &index_service_worker_in_data->node_addr_st;
@@ -138,13 +139,12 @@ static void handle_post_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
             memcpy(key_address->attachmentb, post_addr_frame->data.attachment, INDEX_ATTACHMENT_SIZE);
         }
     }
-    send_echo_addr_frame(gnb_core->index_service_worker, post_addr_frame->data.src_key512, key_address->uuid64, address);
+    send_echo_addr_frame(index_service_worker_ctx, post_addr_frame->data.src_key512, key_address->uuid64, address);
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE POST addr [%llu][%s]\n", key_address->uuid64, gnb_sockaddress_port_str(sockaddress,address_string1,gnb_core->conf->addr_secure)
     );
 }
 
-static void send_echo_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigned char *key512, gnb_uuid_t uuid64, gnb_address_t *address) {
-    index_service_worker_ctx_t *index_service_worker_ctx = gnb_index_service_worker->ctx;
+static void send_echo_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, unsigned char *key512, gnb_uuid_t uuid64, gnb_address_t *address) {
     gnb_core_t *gnb_core = index_service_worker_ctx->gnb_core;
     index_service_worker_ctx->index_frame_payload->sub_type = PAYLOAD_SUB_TYPE_ECHO_ADDR;
     gnb_payload16_set_data_len( index_service_worker_ctx->index_frame_payload,  sizeof(echo_addr_frame_t) );
@@ -180,8 +180,7 @@ static void send_echo_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigne
 /*
  * 把 src_key_address里nodeid及ip地址 发到 dst_key_address 对于的nodeid的节点
 */
-static void send_push_addr_frame(gnb_worker_t *gnb_index_service_worker, unsigned char action, unsigned char attachment, unsigned char *src_key, gnb_key_address_t *src_key_address, unsigned char *dst_key, gnb_key_address_t *dst_key_address) {
-    index_service_worker_ctx_t *index_service_worker_ctx = gnb_index_service_worker->ctx;
+static void send_push_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, unsigned char action, unsigned char attachment, unsigned char *src_key, gnb_key_address_t *src_key_address, unsigned char *dst_key, gnb_key_address_t *dst_key_address) {
     gnb_core_t *gnb_core = index_service_worker_ctx->gnb_core;
     index_service_worker_ctx->index_frame_payload->sub_type = PAYLOAD_SUB_TYPE_PUSH_ADDR;
     gnb_payload16_set_data_len( index_service_worker_ctx->index_frame_payload,  sizeof(push_addr_frame_t) );
@@ -250,11 +249,11 @@ finish_fill_address:
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "SEND PUSH ADDR [%llu]->[%llu]\n", src_key_address->uuid64, dst_key_address->uuid64);
 }
 
-static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data) {
+static void handle_request_addr_frame(index_service_worker_ctx_t *index_service_worker_ctx, gnb_worker_in_data_t *index_service_worker_in_data) {
     if ( GNB_PAYLOAD16_DATA_SIZE(&index_service_worker_in_data->payload_st) < sizeof(request_addr_frame_t) ) {
         return;
     }
-    index_service_worker_ctx_t *index_service_worker_ctx = gnb_core->index_service_worker->ctx;
+    gnb_core_t *gnb_core = index_service_worker_ctx->gnb_core;
     request_addr_frame_t *request_addr_frame = (request_addr_frame_t *)&index_service_worker_in_data->payload_st.data;
     gnb_sockaddress_t *sockaddress = &index_service_worker_in_data->node_addr_st;
     gnb_uuid_t src_uuid64 = gnb_ntohll(request_addr_frame->data.src_uuid64);
@@ -311,8 +310,12 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         );
         return;
     }
-    if (!gnb_ext_probe_pair(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
-    if (gnb_ext_probe_ticket(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
+    /* In auto mode the Probe roster belongs exclusively to the signed service.
+     * Public clients retain the same independent discovery as a standalone -P. */
+    if (gnb_core->conf->activate_index_service_worker != GNB_INDEX_SERVICE_AUTO) {
+        if (!gnb_ext_probe_pair(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
+        if (gnb_ext_probe_ticket(gnb_core, l_key_address->uuid64, r_key_address->uuid64)) return;
+    }
     unsigned char attachment = 'a';
     if ( 'g' == request_addr_frame->data.arg0 ) {
         if ( 'a' == request_addr_frame->data.arg1 ) {
@@ -335,8 +338,8 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
         gnb_address4_set(address, &sockaddress->addr.in);
         gnb_address_list3_fifo(address4_list, address);
     }
-    send_push_addr_frame(gnb_core->index_service_worker, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.src_key512, l_key_address, request_addr_frame->data.dst_key512, r_key_address);
-    send_push_addr_frame(gnb_core->index_service_worker, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.dst_key512, r_key_address, request_addr_frame->data.src_key512, l_key_address);
+    send_push_addr_frame(index_service_worker_ctx, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.src_key512, l_key_address, request_addr_frame->data.dst_key512, r_key_address);
+    send_push_addr_frame(index_service_worker_ctx, PUSH_ADDR_ACTION_CONNECT, attachment, request_addr_frame->data.dst_key512, r_key_address, request_addr_frame->data.src_key512, l_key_address);
 
     GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "HANDLE REQUEST push addr src[%llu] => [%llu] r_key_address[%s] now[%llu] lastpost6[%llu] lastpost4[%llu]\n",
              src_uuid64, dst_uuid64,
@@ -347,7 +350,8 @@ static void handle_request_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t
     );
 }
 
-static void handle_index_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index_service_worker_in_data) {
+static void handle_index_frame(index_service_worker_ctx_t *index_service_worker_ctx, gnb_worker_in_data_t *index_service_worker_in_data) {
+    gnb_core_t *gnb_core = index_service_worker_ctx->gnb_core;
     gnb_payload16_t *payload = &index_service_worker_in_data->payload_st;
     if ( GNB_PAYLOAD_TYPE_INDEX != payload->type ) {
         GNB_LOG3(gnb_core->log, GNB_LOG_ID_INDEX_SERVICE_WORKER, "handle_index_frame GNB_PAYLOAD_TYPE_INDEX != payload->type[%x]\n", payload->type);
@@ -355,15 +359,22 @@ static void handle_index_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *index
     }
     switch( payload->sub_type ) {
         case PAYLOAD_SUB_TYPE_POST_ADDR:
-            handle_post_addr_frame(gnb_core, index_service_worker_in_data);
+            handle_post_addr_frame(index_service_worker_ctx, index_service_worker_in_data);
             break;
         case PAYLOAD_SUB_TYPE_REQUEST_ADDR:
-            handle_request_addr_frame(gnb_core, index_service_worker_in_data);
+            handle_request_addr_frame(index_service_worker_ctx, index_service_worker_in_data);
             break;
         default:
             break;
     }
     return;
+}
+
+void gnb_ordinary_service_receive(gnb_ordinary_service_t *ctx, gnb_worker_in_data_t *in,
+                                  uint64_t sec, uint64_t usec) {
+    ctx->now_time_sec = sec;
+    ctx->now_time_usec = usec;
+    handle_index_frame(ctx, in);
 }
 
 static void handle_recv_queue(gnb_core_t *gnb_core) {
@@ -376,7 +387,7 @@ static void handle_recv_queue(gnb_core_t *gnb_core) {
         if ( NULL==receive_queue_data ) {
             break;
         }
-        handle_index_frame(gnb_core, &receive_queue_data->data.node_in);
+        handle_index_frame(index_service_worker_ctx, &receive_queue_data->data.node_in);
         gnb_ring_buffer_fixed_pop_submit( gnb_core->index_service_worker->ring_buffer_in );
     }
 }
@@ -399,16 +410,21 @@ static void* thread_worker_func( void *data ) {
     return NULL;
 }
 
-static void init(gnb_worker_t *gnb_worker, void *ctx) {
-    gnb_core_t *gnb_core = (gnb_core_t *)ctx;
-    void *memory;
-    size_t memory_size;
+gnb_ordinary_service_t *gnb_ordinary_service_create(gnb_core_t *gnb_core) {
     index_service_worker_ctx_t *index_service_worker_ctx = (index_service_worker_ctx_t *)gnb_heap_alloc(gnb_core->heap, sizeof(index_service_worker_ctx_t));
     memset(index_service_worker_ctx, 0, sizeof(index_service_worker_ctx_t));
     index_service_worker_ctx->gnb_core = gnb_core;
     index_service_worker_ctx->index_frame_payload = (gnb_payload16_t *)gnb_heap_alloc(gnb_core->heap, gnb_core->conf->payload_block_size);
     index_service_worker_ctx->index_frame_payload->type = GNB_PAYLOAD_TYPE_INDEX;
     index_service_worker_ctx->lru  = gnb_lru32_create(gnb_core->heap_lru32, gnb_core->conf->index_service_lru_size, sizeof(gnb_key_address_t));
+    return index_service_worker_ctx;
+}
+
+static void init(gnb_worker_t *gnb_worker, void *ctx) {
+    gnb_core_t *gnb_core = (gnb_core_t *)ctx;
+    void *memory;
+    size_t memory_size;
+    index_service_worker_ctx_t *index_service_worker_ctx = gnb_ordinary_service_create(gnb_core);
     memory_size = gnb_ring_buffer_fixed_sum_size(GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_service_woker_queue_length);
     memory = gnb_heap_alloc(gnb_core->heap, memory_size);
     gnb_worker->ring_buffer_in = gnb_ring_buffer_fixed_init(memory, GNB_INDEX_SERVICE_WORKER_QUEUE_BLOCK_SIZE, gnb_core->conf->index_service_woker_queue_length);

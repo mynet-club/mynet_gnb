@@ -150,7 +150,9 @@ gnb_core_t* gnb_core_create(gnb_conf_t *conf) {
     }
     gnb_core->heap = heap;
     gnb_ext_probe_init(gnb_core, conf->conf_dir);
-    gnb_core->heap_lru32 = gnb_heap_create(conf->index_service_lru_size + 128);
+    /* Each LRU owns a hash entry per registration, including when both are full. */
+    uint32_t caches = conf->activate_index_service_worker == GNB_INDEX_SERVICE_AUTO ? 2 : 1;
+    gnb_core->heap_lru32 = gnb_heap_create(caches * (conf->index_service_lru_size + 128));
     ctl_block_create(gnb_core, conf);
     gnb_core->conf = &gnb_core->ctl_block->conf_zone->conf_st;
     memcpy(gnb_core->conf, conf, sizeof(gnb_conf_t));

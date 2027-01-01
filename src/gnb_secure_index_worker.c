@@ -858,7 +858,7 @@ static void load_ordinary(index_worker_ctx_t *ctx) {
             addr.type=AF_INET;
             addr.port=htons(port);
             if (inet_pton(AF_INET,ip,addr.m_address4)!=1 ||
-                gnb_address_list_find(c->index_address_ring.address_list,&addr)>=0) goto done;
+                gnb_address_list_find(list,&addr)>=0) goto done;
             gnb_address_list_update(list,&addr);
         } else if (sscanf(line,"peer %llu %c",&id,&extra)==1 && id && ctx->peer_count<128) {
             gnb_node_t *peer=GNB_HASH32_UINT64_GET_PTR(c->uuid_node_map,id);

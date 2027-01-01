@@ -152,6 +152,7 @@ typedef struct _gnb_conf_t {
     uint8_t activate_tun;
     uint8_t activate_node_worker;
     uint8_t activate_index_worker;
+#define GNB_INDEX_SERVICE_AUTO 2
     uint8_t activate_index_service_worker;
     uint8_t activate_detect_worker;
 
