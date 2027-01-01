@@ -399,6 +399,56 @@ static void test_concurrent_hot_reload_stability(void) {
     puts("PASS concurrent multi-exit hot-reload stability");
 }
 
+#if defined(__linux__) && !defined(GNB_TEST_SG02) && !defined(GNB_SG_LAB)
+static void test_gateway_pins(void) {
+    nodes_reset();
+    gnb_node_t *one = node_add(101, 0x0a000001);
+    gnb_node_t *two = node_add(102, 0x0a000002);
+    uint32_t a = htonl(ip4("192.0.2.11")), b = htonl(ip4("192.0.2.12"));
+    uint32_t dst = htonl(ip4("203.0.113.80"));
+    char path[512], ack[512];
+    snprintf(path, sizeof(path), "%s/gateway.pins", g_confdir);
+    snprintf(ack, sizeof(ack), "%s/gateway.pins.ack", g_confdir);
+    write_conf("role client\nproxy on\n[default]\nexit 101 w=50\nexit 102 w=50\n");
+    for (int i = 0; i < 2; ++i) {
+        FILE *f = fopen(path, "w");
+        assert(f);
+        assert(!chmod(path, 0600));
+        fprintf(f, "gateway-pins-v1 %032d 2\n192.0.2.11 %d\n192.0.2.12 %d\n", i+1, 101+i, 102-i);
+        assert(!fclose(f));
+        assert(!gnb_proxy_cfg_load(&g_core, g_confdir));
+        gnb_node_t *x = i ? two : one, *y = i ? one : two;
+        assert(!gnb_proxy_static_source_allowed(a));
+        assert(gnb_proxy_pick_syn(&g_core,a,dst,42001,443,1) == x);
+        assert(gnb_proxy_pick_flow(&g_core,b,dst,IPPROTO_UDP,0,0,71,1) == y);
+        node_set_online(x, 0, gnb_timestamp_sec());
+        assert(!gnb_proxy_pick_syn(&g_core,a,dst,42001,443,1));
+        assert(gnb_proxy_pick_flow(&g_core,b,dst,IPPROTO_UDP,0,0,71,1) == y);
+        node_set_online(x, 1, gnb_timestamp_sec());
+    }
+    FILE *f = fopen(path, "w");
+    assert(f);
+    fputs("gateway-pins-v1 00000000000000000000000000000003 2\n192.0.2.11 101\n192.0.2.11 102\n", f);
+    assert(!fclose(f));
+    assert(!gnb_proxy_cfg_load(&g_core, g_confdir));
+    assert(!gnb_proxy_pick_syn(&g_core,a,dst,42001,443,1));
+    assert(!unlink(path));
+    assert(!gnb_proxy_cfg_load(&g_core, g_confdir));
+    assert(!gnb_proxy_pick_syn(&g_core,a,dst,42001,443,1));
+    f = fopen(path, "w");
+    assert(f);
+    assert(!chmod(path, 0600));
+    fputs("gateway-pins-v1 00000000000000000000000000000004 0\n",f);
+    assert(!fclose(f));
+    assert(!gnb_proxy_cfg_load(&g_core, g_confdir));
+    assert(gnb_proxy_static_source_allowed(a));
+    assert(gnb_proxy_pick_syn(&g_core,a,dst,42001,443,1));
+    assert(!unlink(path));
+    assert(!unlink(ack));
+    puts("PASS production source pins, reload, reject malformed, retire");
+}
+#endif
+
 int main(void) {
     snprintf(g_confdir, sizeof(g_confdir), "/tmp/gnb-proxy-multi-%d", (int)getpid());
     assert(mkdir(g_confdir, 0700) == 0);
@@ -414,6 +464,9 @@ int main(void) {
     test_order_failover_and_recovery();
     test_flow_and_frag_failover_stability();
     test_concurrent_hot_reload_stability();
+#if defined(__linux__) && !defined(GNB_TEST_SG02) && !defined(GNB_SG_LAB)
+    test_gateway_pins();
+#endif
 
     char path[512];
     snprintf(path, sizeof(path), "%s/proxy.conf", g_confdir);

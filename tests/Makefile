@@ -63,7 +63,7 @@ $(OUT)/test_frame_valid: test_frame_valid.c ../src/gnb_frame_valid.h ../src/gnb_
 ifeq (,$(findstring clang,$(shell $(CC) --version 2>/dev/null)))
 $(OUT)/proxy_multi_exit.o: private_proxy_flags := -Wno-error=format-truncation
 endif
-$(OUT)/proxy_multi_exit.o: ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_proxy.h ../mynet/integration/gnb_extensions.h ../src/gnb.h Makefile | $(OUT)
+$(OUT)/proxy_multi_exit.o: ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_gateway_pins.h ../mynet/proxy/gnb_proxy.h ../mynet/integration/gnb_extensions.h ../src/gnb.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(private_proxy_flags) $(PRODUCT_FLAGS) -I../src -I../libs -c $< -o $@
 
 $(OUT)/test_proxy_multi_exit: test_proxy_multi_exit.c $(OUT)/proxy_multi_exit.o Makefile | $(OUT)
@@ -77,6 +77,9 @@ $(OUT)/test_android_wifi_proof: test_android_wifi_proof.c ../src/gnb_android_wif
 
 $(OUT)/test_friend_lan: test_friend_lan.c ../src/gnb_friend_lan.h | $(OUT)
 	$(CC) $(CFLAGS) $< -o $@
+
+$(OUT)/test_sg02: test_sg02.c test_proxy_multi_exit.c ../mynet/proxy/gnb_proxy.c ../mynet/proxy/gnb_gateway_pins.h ../mynet/proxy/gnb_proxy.h ../src/gnb.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) $(PRODUCT_FLAGS) -DGNB_TEST_SG02 -I../src -I../libs $< ../mynet/proxy/gnb_proxy.c -pthread -lm -o $@
 
 check: $(TESTS)
 	sh test_friend_lan_gate.sh

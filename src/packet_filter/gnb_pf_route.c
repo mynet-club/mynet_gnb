@@ -97,6 +97,13 @@ handle_ip_frame:
         }
     }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GNB_ANDROID_BUILD)
+    if (pf_ctx->dst_node && ip_frame_head->version == 4) {
+        uint32_t source;
+        memcpy(&source, &ip_frame_head->saddr, sizeof(source));
+        if (!gnb_proxy_static_source_allowed(source)) return GNB_PF_DROP;
+    }
+#endif
     // proxy.conf：route.conf 未命中时，按 group 的 target 选出口节点（下一跳）
     // server 只放行不选路，避免组播/广播误走 pick 路径
     if ( NULL == pf_ctx->dst_node && gnb_proxy_is_client() ) {
