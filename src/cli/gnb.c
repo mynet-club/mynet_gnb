@@ -645,6 +645,8 @@ int main (int argc,char *argv[]) {
     
     if ( gnb_core->conf->daemon ) {
         gnb_daemon();
+        /* The double fork ignores SIGHUP during setsid. Restore native reload in the final child. */
+        signal(SIGHUP, signal_handler);
     }
     save_pid(gnb_core->conf->pid_file);
     #endif
