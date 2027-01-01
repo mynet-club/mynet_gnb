@@ -86,14 +86,14 @@ verify() {
                 die "historical main cannot be relabelled"
             return 0 ;;
         beta)
-            [ "$version" = 1.7.0-beta-rc.4 ] && [ "$tag" = "v$version" ] && [ "$exception" = none ] ||
-                die "expected v1.7.0-beta-rc.4 without exception"
+            [ "$version" = 1.7.0-beta-rc.5 ] && [ "$tag" = "v$version" ] && [ "$exception" = none ] ||
+                die "expected v1.7.0-beta-rc.5 without exception"
             git -C "$ROOT" show "$source:src/gnb_version.h" |
-                grep -Eq '^#define[[:space:]]+GNB_VERSION_STRING[[:space:]]+"GNB version 1[.]7[.]0-beta-rc[.]4  protocol version 1[.]7[.]0"$' ||
+                grep -Eq '^#define[[:space:]]+GNB_VERSION_STRING[[:space:]]+"GNB version 1[.]7[.]0-beta-rc[.]5  protocol version 1[.]7[.]0"$' ||
                 die "managed binary version or protocol mismatch" ;;
         *) die "unsupported source channel $ch" ;;
     esac
-    [ "$scope" = public-beta ] && [ "$source" = c92422874fac6d0087640e836042dbce90ed516d ] && [ "$(require "$ch" patch_package)" = integrated ] &&
+    [ "$scope" = public-beta ] && [ "$source" = 1dd0a257834eb6c027b931f35a4feaf855147553 ] && [ "$(require "$ch" patch_package)" = integrated ] &&
     [ "$(require "$ch" features_mark)" = present ] || die "managed candidates must be pinned public beta and integrated"
     digest=$(git -C "$ROOT" show -s --format=%B "$original" | sed -n 's/^ZIP-SHA256: //p')
     [ "${#digest}" -eq 64 ] && [ "$identity" = "zip-sha256:$digest" ] ||

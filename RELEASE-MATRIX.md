@@ -1,11 +1,11 @@
 # GNB release matrix
 
-> 受管候选为 `1.7.0-beta-rc.4`，协议保持 `1.7.0`。采用三段版本以兼容现有更新器。包含好友局域网隔离、签名发现、受管出口绑定和移动端恢复。
+> 受管候选为 `1.7.0-beta-rc.5`，协议保持 `1.7.0`。采用三段版本以兼容现有更新器。包含好友局域网隔离、签名发现、受管出口绑定、移动端恢复、单端口双协议自动识别索引与 daemon SIGHUP 热重载修复。
 >
 > 在 `mynet_gnb_main` 读取 `packages/RELEASE-SOURCES` 的 beta 行并与产品发行锁交叉校验。仅允许锁定源码通过产品 Beta 渠道发行，禁止 Stable。保留 main 行的历史回滚来源，不使用已撤回的 1.7.0.1 或过渡版本 1.7.0.2-beta。
 
 ```sh
-sh scripts/release-sources.sh verify beta v1.7.0-beta-rc.4
+sh scripts/release-sources.sh verify beta v1.7.0-beta-rc.5
 python3 scripts/gnb_status.py --channel beta --json
 ```
 
