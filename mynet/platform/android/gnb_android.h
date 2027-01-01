@@ -3,6 +3,13 @@
 #include <stdint.h>
 #define GNB_ANDROID_WIFI_PROOF 1
 struct _gnb_core_t;
+#define GNB_ANDROID_WIFI_CONTEXT 2
+int gnb_android_lan_discovered(struct _gnb_core_t *core, size_t index, int connected);
+#define GNB_ANDROID_LAN_NOTICE 1
+#define GNB_ANDROID_LOCAL_REPLY 1
+int gnb_android_local_reply(struct _gnb_core_t *core, size_t index, uint32_t local, uint32_t gateway);
+int gnb_android_lan_notice(struct _gnb_core_t *core, size_t index, uint32_t local);
+void gnb_android_wifi_context(struct _gnb_core_t *core, uint32_t local, uint32_t gateway, uint64_t handle);
 int gnb_android_wifi_proven(struct _gnb_core_t *core, size_t index, uint32_t local,
                             uint32_t gateway, uint32_t peer, uint16_t port);
 

@@ -286,6 +286,83 @@ static int lan_neighbor(const lan_net *net, uint32_t ip, const unsigned char *ma
 static int lan_physical(const char *name, unsigned char *mac) { return 0; }
 #endif
 
+/* Read only existing IPv4 route and neighbour records on entry. A missing
+ * or ambiguous gateway leaves the network unknown. Never solicit ARP. */
+#ifdef _WIN32
+static void lan_gateway_mac(const lan_net *net,unsigned char out[6]) {
+    PMIB_IPFORWARD_TABLE2 table=NULL;
+    if (GetIpForwardTable2(AF_INET,&table)) return;
+    MIB_IPNET_ROW2 row={0};
+    row.InterfaceIndex=net->index;
+    for (ULONG i=0;i<table->NumEntries;i++) {
+        MIB_IPFORWARD_ROW2 *r=&table->Table[i];
+        if (r->InterfaceIndex!=net->index || r->DestinationPrefix.PrefixLength ||
+            !r->NextHop.Ipv4.sin_addr.s_addr) continue;
+        if (row.Address.Ipv4.sin_addr.s_addr &&
+            row.Address.Ipv4.sin_addr.s_addr!=r->NextHop.Ipv4.sin_addr.s_addr) {
+            FreeMibTable(table);
+            return;
+        }
+        row.Address=r->NextHop;
+    }
+    FreeMibTable(table);
+    uint32_t gateway=ntohl(row.Address.Ipv4.sin_addr.s_addr);
+    if (gateway && gateway!=net->ip && !((gateway^net->ip)&net->mask) &&
+        !GetIpNetEntry2(&row) && row.State==NlnsReachable &&
+        row.PhysicalAddressLength==6 && lan_mac_ok(row.PhysicalAddress))
+        memcpy(out,row.PhysicalAddress,6);
+}
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+/* Darwin IPv4 route dump, version 5. Use only the default route on the
+ * selected interface and an exact AF_LINK host record on that interface. */
+static void lan_gateway_mac(const lan_net *net,unsigned char out[6]) {
+    int mib[]={CTL_NET,PF_ROUTE,0,AF_INET,NET_RT_DUMP,0};
+    size_t len=0;
+    if (sysctl(mib,6,NULL,&len,NULL,0) || !len || len>1024*1024) return;
+    unsigned char *data=malloc(len);
+    if (!data) return;
+    if (sysctl(mib,6,data,&len,NULL,0)) { free(data); return; }
+    uint32_t gateway=0;
+    unsigned char mac[6]={0};
+    for (int pass=0;pass<2;pass++) {
+        for (size_t pos=0;pos<len;) {
+            const unsigned char *h=data+pos;
+            uint16_t size,index;
+            uint32_t flags,addrs;
+            if (len-pos<92) goto done;
+            memcpy(&size,h,2);
+            if (size<92 || size>len-pos || h[2]!=5) goto done;
+            pos+=size;
+            memcpy(&index,h+4,2);
+            memcpy(&flags,h+8,4);
+            memcpy(&addrs,h+12,4);
+            if (index!=net->index || (addrs&3)!=3 || !(flags&1) || (flags&0x1008) || size<116) continue;
+            const unsigned char *dst=h+92,*next=dst+16;
+            if (dst[0]!=16 || dst[1]!=AF_INET || next[0]>size-108) continue;
+            uint32_t ip;
+            memcpy(&ip,dst+4,4);
+            if (!pass && !ip && (flags&2) && next[0]==16 && next[1]==AF_INET) {
+                uint32_t via;
+                memcpy(&via,next+4,4);
+                if (gateway && gateway!=via) goto done;
+                gateway=via;
+            } else if (pass && gateway && ip==gateway && (flags&0x406)==0x404 &&
+                       next[1]==AF_LINK && next[6]==6 && next[0]>=14+next[5]) {
+                uint16_t link;
+                memcpy(&link,next+2,2);
+                if (link!=index || lan_mac_ok(mac)) goto done;
+                memcpy(mac,next+8+next[5],6);
+            }
+        }
+    }
+    if (lan_mac_ok(mac) && ntohl(gateway)!=net->ip && !((ntohl(gateway)^net->ip)&net->mask))
+        memcpy(out,mac,6);
+done:
+    free(data);
+}
+#endif
+
 static unsigned lan_interfaces(lan_net *nets, unsigned cap) {
     unsigned count=0;
 #ifdef _WIN32
@@ -387,7 +464,7 @@ static int lan_recv(int fd, unsigned char *buf, int capacity, struct sockaddr_in
         if (h->cmsg_level==IPPROTO_IP && h->cmsg_type==IP_TTL && h->cmsg_len>=CMSG_LEN(sizeof(int))) {
             int ttl;
             memcpy(&ttl,CMSG_DATA(h),sizeof(ttl));
-            in->ttl=ttl==1;
+            in->ttl=ttl>0 && ttl<=255 ? (unsigned char)ttl : 0;
         }
 #elif defined(__APPLE__) && defined(GNB_IOS_BUILD)
         if (h->cmsg_level==IPPROTO_IP && h->cmsg_type==IP_RECVTTL && h->cmsg_len>=CMSG_LEN(1))

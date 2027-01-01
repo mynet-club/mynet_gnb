@@ -60,6 +60,7 @@ static int mock_send(int fd,const void *buf,int len,int flags,const struct socka
 #undef lan_recv
 #undef lan_neighbor
 
+#include "../src/gnb_android_wifi_proof.h"
 static int pongs;
 int gnb_proxy_ingress_open(void) {return 0;}
 int gnb_send_to_node(gnb_core_t *c,gnb_node_t *n,gnb_payload16_t *p,unsigned char bits) {
@@ -130,9 +131,115 @@ static void native_ping(host *b) {
     handle_ping_frame(&b->c,in);
     free(in);
 }
+/* Run the real wire encoder, signature check and notice clock for two
+ * ordinary and two masked interfaces. No device data or trusted clocks. */
+static void mobile_registration(void) {
+    static host senders[4];
+    gnb_wifi_notice seen[4]={0};
+    uint64_t sent[4]={0};
+    uint32_t local=0xc0a80107;
+    for (int i=0;i<4;i++) {
+        host *h=&senders[i];
+        h->s=calloc(1,sizeof(lan_state));
+        assert(h->s);
+        h->s->fd=i+1;
+        h->s->nets[0]=(lan_net){0xc0a80101u+i,0xffffff00,7,{2,1,2,3,4,1+i}};
+        h->local.uuid64=181+i;
+        h->c.local_node=&h->local;
+        h->c.conf=&h->conf;
+        h->conf.udp4_ports[0]=9016;
+        unsigned char seed[32]={0};
+        seed[0]=i+1;
+        h->c.ed25519_private_key=h->secret;
+        h->c.ed25519_public_key=h->local.public_key;
+        ed25519_create_keypair(h->local.public_key,h->secret,seed);
+        if (i>=2) memset(senders[i].s->nets[0].mac,0,6);
+    }
+    for (unsigned sec=100;sec<=280;sec++) {
+        for (int i=0;i<4;i++) {
+            host *h=&senders[i];
+            uint64_t now=(uint64_t)sec*1000000;
+            /* Legacy six-second senders must still interoperate. */
+            int kind=!sent[i]?LAN_JOIN:sec-sent[i]>=6?LAN_PRESENT:0;
+            if (kind) {
+                assert(kind==(sec==100 ? LAN_JOIN : LAN_PRESENT));
+                if (i<2) kind=LAN_BEACON;
+                assert(lan_emit(&h->c,h->s,h->s->nets,NULL,NULL,kind,0));
+                sent[i]=sec;
+                gnb_payload16_t *header=(void*)wire.bytes;
+                discover_lan_in_frame_t *f=(void*)header->data;
+                lan_proof proof;
+                memcpy(&proof,f->data.attachment,sizeof(proof));
+                assert(proof.kind==kind && !proof.target && !proof.nonce && !proof.ready);
+                assert((!!lan_mac_ok(proof.mac))==(i<2));
+                assert(ed25519_verify(f->src_sign,(void *)&f->data,sizeof(f->data),h->local.public_key));
+                wire.size=0;
+                /* One dropped renewal for each sender. */
+                if (sec!=112+6u*(unsigned)i)
+                    assert(gnb_wifi_notice_update(&seen[i],local,now,now));
+            }
+            assert(gnb_wifi_notice_live(seen[i],local,now));
+            assert(!gnb_wifi_notice_live(seen[i],local+1,now));
+        }
+    }
+    for (int i=0;i<4;i++) {
+        assert(!gnb_wifi_notice_live(seen[i],local,295000000));
+        free(senders[i].s);
+    }
+    assert(!lan_mobile_due(100,99));
+    uint64_t first=0;
+    unsigned attempts=0;
+    for (unsigned t=100;t<3700;t++) {
+        if (!lan_mobile_due(first,t)) continue;
+        assert(t==100 || t==102);
+        first=first?UINT64_MAX:t;
+        attempts++;
+    }
+    assert(attempts==2);
+    puts("PASS mobile: two entry attempts, no periodic renewals for one hour");
+    puts("PASS four senders: 180s notice lifetime, lost renewal, local IP change and expiry");
+}
+
 int main(void) {
+    mobile_registration();
     static host a,b;
     setup(&a,1);setup(&b,2);
+    assert(lan_registration_only(LAN_BEACON,128));
+    assert(!lan_registration_only(LAN_BEACON,127));
+    assert(!lan_registration_only(LAN_JOIN,128));
+    assert(!lan_registration_only(LAN_BEACON,0));
+    unsigned char tag[16],other[16];
+    assert(!lan_site(a.s,a.peer,1,tag));
+    memset(a.peer->shared_secret,7,32);
+    memset(b.peer->shared_secret,7,32);
+    assert(!lan_site(a.s,a.peer,1,tag));
+    memcpy(a.s->gateway_mac,a.s->nets[0].mac,6);
+    memcpy(b.s->gateway_mac,a.s->gateway_mac,6);
+    assert(lan_site(a.s,a.peer,1,tag) && lan_site(b.s,b.peer,1,other) && !memcmp(tag,other,16));
+    assert(lan_site(b.s,b.peer,2,other) && memcmp(tag,other,16));
+    b.s->gateway_mac[5]++;
+    assert(lan_site(b.s,b.peer,1,other) && memcmp(tag,other,16));
+    b.s->gateway_mac[5]--;
+    b.s->nets[0].ip^=256;
+    assert(lan_site(b.s,b.peer,1,other) && memcmp(tag,other,16));
+    b.s->nets[0].ip^=256;
+    b.peer->shared_secret[0]++;
+    assert(lan_site(b.s,b.peer,1,other) && memcmp(tag,other,16));
+    puts("PASS LAN identity: gateway, subnet, peer, message, unknown and registration-only TTL");
+    a.s->network_since=gnb_timestamp_usec()-1;
+    uint64_t stamp=prepare_signed_ping(&a.c,a.peer,&a.ctx);
+    node_ping_frame_t *ping=(void*)a.ctx.node_frame_payload->data;
+    assert(ed25519_verify(ping->src_sign,(void*)&ping->data,sizeof(ping->data),a.local.public_key));
+    assert(lan_change(ping->data.attachment,stamp,stamp)==a.s->network_since);
+    assert(!memcmp(ping->data.attachment+140,"NET1",4));
+    assert(!lan_change(ping->data.attachment,stamp,stamp+5000001));
+    assert(!lan_change(ping->data.attachment,a.s->network_since-1,a.s->network_since));
+    ping->data.attachment[133]^=1;
+    assert(!ed25519_verify(ping->src_sign,(void*)&ping->data,sizeof(ping->data),a.local.public_key));
+    a.s->network_since=0;
+    prepare_signed_ping(&a.c,a.peer,&a.ctx);
+    assert(!lan_change(ping->data.attachment,stamp,stamp));
+    puts("PASS signed network change: tamper, stale, future and legacy");
     memcpy(a.peer->public_key,b.local.public_key,32);
     memcpy(b.peer->public_key,a.local.public_key,32);
     lan_state *s=b.s;
@@ -144,6 +251,37 @@ int main(void) {
     assert(!lan_match(s,0xc0a80101,7)); /* ambiguous overlapping networks */
     assert(!lan_subnet_match(s,0xc0a80101,7));
     s->count=1;
+    /* Cold start with no shared history. A MAC-less mobile JOIN can
+     * solicit a beacon, never create a peer entry or cause a reply loop. */
+    lan_net mobile=a.s->nets[0];
+    memset(mobile.mac,0,6);
+    assert(lan_emit(&a.c,a.s,&mobile,NULL,NULL,LAN_JOIN,0));
+    wire.bytes[wire.size-1]^=1;
+    lan_receive(&b.c,s);
+    assert(!wire.size && !p->index && !s->replied[0]);
+    assert(lan_emit(&a.c,a.s,&mobile,NULL,NULL,LAN_JOIN,0));
+    wire.dst.sin_addr.s_addr=htonl(s->nets[0].ip);
+    lan_receive(&b.c,s);
+    assert(!wire.size && !s->replied[0]);
+    assert(lan_emit(&a.c,a.s,&mobile,NULL,NULL,LAN_JOIN,0));
+    lan_receive(&b.c,s);
+    assert(wire.size && !p->index && s->followup[0]==100);
+    lan_receive(&a.c,a.s);
+    assert(!wire.size && a.s->peers[0].index && !lan_ready(a.s->peers,100));
+    assert(lan_emit(&a.c,a.s,&mobile,NULL,NULL,LAN_JOIN,0));
+    lan_receive(&b.c,s);
+    assert(!wire.size && !p->index);
+    s->replied[0]=0;
+    a.s->entering=1;
+    beacon(&a);
+    a.s->entering=0;
+    lan_receive(&b.c,s);
+    assert(wire.size && p->index && !lan_ready(p,100));
+    lan_receive(&a.c,a.s);
+    assert(!wire.size);
+    memset(p,0,sizeof(*p));
+    memset(a.s->peers,0,sizeof(*p));
+    puts("PASS signed LAN entry: mobile and wired, invalid signature, unicast, coalescing, no loop or verdict");
     lan_net saved=s->nets[0];
 #if defined(GNB_OPENWRT_BUILD) && !defined(GNB_NO_PROBE)
     /* A guest bridge may supply signed hints, never a LAN verdict. */
