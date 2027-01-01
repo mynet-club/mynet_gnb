@@ -33,6 +33,9 @@
 
 #include "gnb.h"
 #include "gnb_probe_hooks.h"
+#if defined(GNB_ANDROID_BUILD) || defined(GNB_IOS_BUILD)
+#include "gnb_proxy.h"
+#endif
 #include "gnb_utc.h"
 #include "gnb_node.h"
 #include "gnb_worker.h"
@@ -484,6 +487,15 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
     if ( 0==num ) {
         return;
     }
+#if defined(GNB_ANDROID_BUILD) || defined(GNB_IOS_BUILD)
+    /* A stale PONG bit can outlive proxy health. Reuse the normal signed
+       index request only when the entire configured pool is unavailable. */
+    gnb_uuid_t exits[GNB_PROXY_PROBE_CAP];
+    int count = gnb_proxy_probe_ids(exits);
+    for (int k = 0; k < count; ++k) {
+        if (gnb_proxy_exit_ready(gnb_core, exits[k])) { count = 0; break; }
+    }
+#endif
     int i;
     for ( i=0; i<num; i++ ) {
         node = &gnb_core->ctl_block->node_zone->node[i];
@@ -497,14 +509,25 @@ static void sync_index_node(gnb_worker_t *gnb_index_worker) {
         if ( (gnb_core->local_node->type & GNB_NODE_TYPE_SLIENCE) && !(node->type & GNB_NODE_TYPE_FWD) ) {
             continue;
         }
-        if ( (GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status ) {
-            continue;
+        unsigned interval = GNB_REQUEST_ADDR_INTERVAL_SEC;
+        int recover = 0;
+#if defined(GNB_ANDROID_BUILD) || defined(GNB_IOS_BUILD)
+        for (int k = 0; k < count; ++k) {
+            if (node->uuid64 != exits[k]) continue;
+            if (!(node->udp_addr_status & GNB_NODE_INGRESS_CLOSED) &&
+                gnb_utc_action(gnb_core, node->uuid64) == GNB_UTC_NATIVE) {
+                recover = GNB_NODE_PROXY_STALE(node->udp_addr_status);
+                interval = 15;
+            }
+            break;
         }
+#endif
+        if (!recover && ((GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV4_PONG) & node->udp_addr_status)) continue;
         if (gnb_utc_action(gnb_core,node->uuid64) != GNB_UTC_NATIVE) continue;
         //自身的频率限制
         if ((ordinary_peer(index_worker_ctx, node->uuid64) ||
              !gnb_ext_probe_first_request(gnb_core, node->uuid64)) &&
-            (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < GNB_REQUEST_ADDR_INTERVAL_SEC) {
+            (index_worker_ctx->now_time_sec - node->last_request_addr_sec) < interval) {
             continue;
         }
         if (!gnb_ext_probe_discovery(gnb_core, node->uuid64)) continue;
@@ -593,6 +616,7 @@ static void handle_echo_addr_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *i
                 gnb_ntohll(echo_addr_frame->data.src_ts_usec), index_worker_ctx->now_time_sec);
         memcpy(&gnb_core->local_node->udp_sockaddr4.sin_addr, &echo_addr_frame->data.addr, 4);
         gnb_core->local_node->udp_sockaddr4.sin_port = echo_addr_frame->data.port;
+        gnb_core->local_node->addr4_update_ts_sec = index_worker_ctx->now_time_sec;
         GNB_LOG3(gnb_core->log,GNB_LOG_ID_INDEX_WORKER,"get echo address %s:%d from index %s\n",
                  gnb_in4_addr_str(echo_addr_frame->data.addr, address_string1, gnb_core->conf->addr_secure),
                  ntohs(echo_addr_frame->data.port),

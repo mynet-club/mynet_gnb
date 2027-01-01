@@ -21,6 +21,8 @@
 #ifdef GNB_IOS_BUILD
 #define GNB_IOS_LAN_EVIDENCE 1
 #define GNB_IOS_LAN_ENDPOINT 1
+#define GNB_IOS_LAN_SESSION 1
+uint64_t gnb_ios_endpoint_session(gnb_core_t *c, size_t i, struct sockaddr_in endpoint, int *session, int *gateway_status);
 uint64_t gnb_ios_endpoint_verified_at(gnb_core_t *c, size_t i, struct sockaddr_in endpoint);
 uint64_t gnb_ios_lan_verified_at(gnb_core_t *c, size_t i);
 #endif

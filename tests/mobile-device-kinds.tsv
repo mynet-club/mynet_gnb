@@ -1,0 +1,29 @@
+darwin	Mac14,12	macmini
+linux	OpenWrt	router
+windows	PVE	windows
+android	Xiaomi 15S Pro	xiaomi
+ios	iPhone 13	phone
+linux	cloud host	cloudhost
+linux	Synology	nas
+android	xiaomi phone	xiaomi
+android	oppo phone	oppo
+android	vivo phone	vivo
+android	huawei phone	huawei
+android	samsung phone	samsung
+android	google phone	google
+android	lg phone	lg
+android	oneplus phone	oneplus
+android	honor phone	honor
+android	motorola phone	motorola
+android	sony phone	sony
+android	realme phone	realme
+android	asus phone	asus
+android	nothing phone	nothing
+linux	OpenWrt wifi_capable=true	wireless
+linux	OpenWrt wifi_capable=false	wired
+android	unknown	android
+linux	EdgeRouter X	wired
+android	Redmi Note 13	xiaomi
+android	Pixel 9	google
+android	荣耀 100	honor
+android	Samsung SM-S9110	samsung

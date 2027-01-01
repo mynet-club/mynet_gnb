@@ -9,6 +9,10 @@
 #if (defined(GNB_IOS_BUILD) || defined(GNB_OPENWRT_BUILD) || defined(__ANDROID__)) && !defined(GNB_NO_PROBE)
 #include "gnb_lan_hint.h"
 #define GNB_LAN_HINTS 1
+#if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
+#include "gnb_lan_session.h"
+#define GNB_LAN_SESSION 1
+#endif
 #endif
 
 #ifdef __ANDROID__
@@ -63,6 +67,9 @@ typedef struct {
     uint64_t remote_challenge, answered;
 #ifdef GNB_LAN_HINTS
     lan_beacon_hint hint;
+#ifdef GNB_LAN_SESSION
+    lan_session session;
+#endif
 #ifdef __ANDROID__
     gnb_wifi_notice notice;
     gnb_wifi_member member;
@@ -79,6 +86,10 @@ typedef struct {
     int fd;
     uint64_t tick, announce, published, network_since;
     unsigned char gateway_mac[6];
+#ifdef __APPLE__
+    uint32_t router;
+    int gateway_status;
+#endif
     uint64_t replied[32], followup[32];
     uint64_t mobile_sent[32];
     lan_net nets[32];
@@ -252,6 +263,14 @@ static int lan_open(lan_state *s, uint16_t port) {
 static pthread_mutex_t ios_display_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
+#ifdef GNB_LAN_SESSION
+#ifdef __ANDROID__
+#define LAN_SESSION_LOCK wifi_proof_lock
+#else
+#define LAN_SESSION_LOCK ios_display_lock
+#endif
+#endif
+
 static void lan_report(gnb_core_t *c, lan_state *s, const char *path) {
 #ifdef __ANDROID__
     (void)c; (void)s; (void)path;
@@ -343,6 +362,14 @@ static int lan_emit(gnb_core_t *c, lan_state *s, const lan_net *net, gnb_node_t 
     /* An unavailable or masked MAC is never transmitted as evidence. */
     if (kind!=LAN_JOIN && kind!=LAN_PRESENT) memcpy(proof.mac,net->mac,6);
     memcpy(f->data.attachment,&proof,sizeof(proof));
+#ifdef GNB_LAN_SESSION
+    /* Same signed network epoch as LNE1 on the ordinary heartbeat. */
+    if ((kind==LAN_JOIN || kind==LAN_PRESENT) && s->network_since) {
+        uint64_t entry=gnb_htonll(s->network_since);
+        memcpy(f->data.attachment+32,"LNE1",4);
+        memcpy(f->data.attachment+36,&entry,sizeof(entry));
+    }
+#endif
     ed25519_sign(f->src_sign,(void*)&f->data,sizeof(f->data),c->ed25519_public_key,c->ed25519_private_key);
     struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(LAN_PORT)};
     a.sin_addr.s_addr=p ? p->dst.sin_addr.s_addr : htonl(net->ip|~net->mask);
@@ -429,9 +456,25 @@ static int wifi_arp(lan_state *s, const lan_net *net, uint32_t ip, unsigned char
     struct sockaddr_in *addr=(struct sockaddr_in *)&req.arp_pa;
     addr->sin_family=AF_INET;
     addr->sin_addr.s_addr=htonl(ip);
-    if (ioctl(s->fd,SIOCGARP,&req) || !(req.arp_flags&ATF_COM) ||
-        req.arp_ha.sa_family!=ARPHRD_ETHER ||
-        !lan_mac_ok((const unsigned char *)req.arp_ha.sa_data)) return 0;
+    int fd=s->fd>=0?s->fd:socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+    if (fd<0) return 0;
+    int result=ioctl(fd,SIOCGARP,&req);
+#ifdef GNB_WIFI_LABEL_DIAG
+    int error=result?errno:0;
+#endif
+    if (s->fd<0) close(fd);
+    int ok=!result && (req.arp_flags&ATF_COM) && req.arp_ha.sa_family==ARPHRD_ETHER &&
+        lan_mac_ok((const unsigned char *)req.arp_ha.sa_data);
+#ifdef GNB_WIFI_LABEL_DIAG
+    static int previous=-1;
+    int state=ok?0:error?error:1000;
+    if (state!=previous) {
+        __android_log_print(ANDROID_LOG_INFO,"WifiProof","gateway_arp=%s errno=%d",
+            ok?"available":result?"ioctl-failed":"incomplete-or-masked",error);
+        previous=state;
+    }
+#endif
+    if (!ok) return 0;
     memcpy(mac,req.arp_ha.sa_data,6);
     return 1;
 }
@@ -456,9 +499,7 @@ static inline int lan_mobile_due(uint64_t sent, uint64_t now) {
     return !sent || (sent!=UINT64_MAX && now>=sent && now-sent>=2);
 }
 
-/* The native signed heartbeat already has reserved attachment space.
- * Its only effect here is to retire discovery from an older network.
- * No LAN address, device identifier or additional packet is needed. */
+/* Reuse the signed heartbeat. No additional packet is needed. */
 /* A per-peer comparison value for one signed message. Never publish the
  * gateway MAC, subnet or a reusable network identifier. */
 static inline int lan_site(const lan_state *s,const gnb_node_t *peer,uint64_t stamp,
@@ -522,6 +563,15 @@ static void lan_mobile_tick(gnb_core_t *c, lan_state *s) {
 #endif
         /* Account for failed sends too (e.g. a platform blocks broadcast). */
         int retry=s->mobile_sent[i]!=0;
+        /* Reuse the existing join retry if the neighbour cache was cold. */
+        if (retry && s->count==1 && !lan_mac_ok(s->gateway_mac)) {
+#ifdef __ANDROID__
+            lan_identity identity=wifi_identity(s,net,gnb_timestamp_usec());
+            if (identity.mask) memcpy(s->gateway_mac,identity.gateway,6);
+#elif defined(__APPLE__)
+            __atomic_store_n(&s->gateway_status,lan_gateway_mac(net,s->gateway_mac,&s->router),__ATOMIC_RELAXED);
+#endif
+        }
         s->mobile_sent[i]=retry?UINT64_MAX:s->tick;
         int sent=lan_emit(c,s,net,NULL,NULL,LAN_JOIN,0);
 #if defined(__ANDROID__) && defined(GNB_WIFI_LABEL_DIAG)
@@ -620,6 +670,29 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
 #endif
 #ifdef GNB_LAN_HINTS
         if (!strict) {
+#ifdef GNB_LAN_SESSION
+            uint64_t announced=gnb_ntohll(f->data.src_ts_usec), t=gnb_timestamp_usec();
+            if (!announced || (announced>t?announced-t:t-announced)>5000000 ||
+                net->mask<0xffff0000u) continue;
+#ifdef __ANDROID__
+            if (!lan_android_source(net,ip)) { WIFI_TRACE(n,"route-mismatch"); continue; }
+#else
+            if (!lan_ios_source(net,ip)) continue;
+#endif
+            if (in.ttl==1 && (proof.kind==LAN_JOIN || proof.kind==LAN_PRESENT || proof.kind==LAN_BEACON)) {
+                uint64_t entry=0;
+                if (proof.kind!=LAN_BEACON && !memcmp(f->data.attachment+32,"LNE1",4))
+                    memcpy(&entry,f->data.attachment+36,sizeof(entry));
+                pthread_mutex_lock(&LAN_SESSION_LOCK);
+                int entered=lan_session_register(&p->session,announced,ip,ntohs(a.sin_port),
+                    proof.kind==LAN_BEACON,gnb_ntohll(entry));
+                pthread_mutex_unlock(&LAN_SESSION_LOCK);
+                /* A mobile never sends BEACON. Submit its authenticated
+                 * entry once to the same native candidate path. */
+                if (entered && (proof.kind==LAN_JOIN || proof.kind==LAN_PRESENT))
+                    (void)lan_probe_beacon(c,n,a);
+            }
+#endif
 #if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
             /* MAC-less mobile announcements never reach the beacon proof
              * path. Reply only to a fresh JOIN on the active Wi-Fi. */
@@ -628,9 +701,8 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
                 || lan_registration_only(proof.kind,in.ttl)
 #endif
             ) {
-                uint64_t now=gnb_timestamp_usec();
 #ifdef __ANDROID__
-                if (net->mask<0xffff0000u || !lan_android_source(net,ip)) continue;
+                uint64_t now=t;
                 pthread_mutex_lock(&wifi_proof_lock);
                 int fresh=!s->network_changed && s->wifi_gateway && s->wifi_local==net->ip && now>=s->wifi_observed &&
                     now-s->wifi_observed<=15000000 && gnb_wifi_notice_update(&p->notice,
@@ -644,9 +716,7 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
                 }
                 WIFI_TRACE(n,proof.kind==LAN_JOIN?"signed-join":"signed-present");
 #else
-                uint64_t stamp=gnb_ntohll(f->data.src_ts_usec);
-                if (proof.kind!=LAN_JOIN || !stamp || (now>stamp?now-stamp:stamp-now)>5000000 ||
-                    !lan_ios_source(net,ip)) continue;
+                if (proof.kind!=LAN_JOIN) continue;
 #endif
                 unsigned slot=(unsigned)(net-s->nets);
                 if (proof.kind==LAN_JOIN && !lan_fresh(s->replied[slot],s->tick,1)) {
@@ -658,10 +728,6 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
 #endif
 #ifdef GNB_OPENWRT_BUILD
             if (!net->candidate_only || !lan_mac_ok(net->mac) || !lan_neighbor(net,ip,proof.mac)) continue;
-#elif defined(__ANDROID__)
-            if (net->mask<0xffff0000u) continue;
-#else
-            if (!lan_ios_source(net,ip)) continue;
 #endif
             uint64_t stamp=gnb_ntohll(f->data.src_ts_usec), observed=gnb_timestamp_usec();
 #ifdef __ANDROID__
@@ -670,11 +736,7 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
 #if defined(__ANDROID__) || defined(GNB_IOS_BUILD)
             if (proof.ready==2 && stamp && (stamp>observed?stamp-observed:observed-stamp)<=5000000) {
                 unsigned slot=(unsigned)(net-s->nets);
-                if (!lan_fresh(s->replied[slot],s->tick,1)
-#ifdef __ANDROID__
-                    && lan_android_source(net,ip)
-#endif
-                ) {
+                if (!lan_fresh(s->replied[slot],s->tick,1)) {
                     s->replied[slot]=s->tick;
                     (void)lan_emit(c,s,net,NULL,NULL,LAN_PRESENT,0);
                 }
@@ -685,7 +747,6 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
             /* A signed, non-replayed directed Wi-Fi broadcast can refresh the
              * UI independently of the probe cooldown. No LAN_PING or mark. */
             if (p->hint.stamp==prev.stamp) { WIFI_TRACE(n,"stale-beacon"); continue; }
-            if (!lan_android_source(net,ip)) { WIFI_TRACE(n,"route-mismatch"); continue; }
             WIFI_TRACE(n,"signed-beacon");
             int same=prev.ip==ip && prev.port==a.sin_port && !memcmp(prev.mac,proof.mac,6);
             pthread_mutex_lock(&wifi_proof_lock);
@@ -705,6 +766,7 @@ static void lan_receive(gnb_core_t *c, lan_state *s) {
             int first=!same || stamp-prev.stamp>14000000;
             lan_identity network={0};
             if (first || probe || trusted) network=wifi_identity(s,net,observed);
+            if (network.mask && !lan_mac_ok(s->gateway_mac)) memcpy(s->gateway_mac,network.gateway,6);
             if (trusted && !first) lan_known_save(&wifi_known,network,c->local_node->uuid64,
                 c->local_node->public_key,id,n->public_key,ip,a.sin_port,proof.mac,observed);
             if (first) {
@@ -794,9 +856,9 @@ static void lan_tick(gnb_core_t *c, lan_state *s, uint64_t now) {
 #endif
     if (changed) {
         s->network_since=disabled?0:gnb_timestamp_usec();
-        memset(s->gateway_mac,0,sizeof(s->gateway_mac));
     }
     if (resume || changed) {
+        memset(s->gateway_mac,0,sizeof(s->gateway_mac));
         lan_close(s);
 #ifdef __ANDROID__
         pthread_mutex_lock(&wifi_proof_lock);
@@ -815,7 +877,13 @@ static void lan_tick(gnb_core_t *c, lan_state *s, uint64_t now) {
         }
         s->network_changed=0;
 #else
+#ifdef GNB_IOS_BUILD
+        pthread_mutex_lock(&ios_display_lock);
+#endif
         memset(s->peers,0,c->ctl_block->node_zone->node_num*sizeof(lan_peer));
+#ifdef GNB_IOS_BUILD
+        pthread_mutex_unlock(&ios_display_lock);
+#endif
 #endif
 #ifdef __ANDROID__
         pthread_mutex_unlock(&wifi_proof_lock);
@@ -839,18 +907,21 @@ static void lan_tick(gnb_core_t *c, lan_state *s, uint64_t now) {
     if (resume || !(now%10)) wifi_stage(disabled?"disabled":!count?"no-interface":
         s->fd<0?"opening":"listening");
 #endif
+    if (count==1 && (changed || resume) && lan_valid_subnet(s->nets)) {
+#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+        lan_identity identity=wifi_identity(s,s->nets,gnb_timestamp_usec());
+        if (identity.mask) memcpy(s->gateway_mac,identity.gateway,6);
+#elif defined(__APPLE__)
+        s->router=0;
+        __atomic_store_n(&s->gateway_status,lan_gateway_mac(s->nets,s->gateway_mac,&s->router),__ATOMIC_RELAXED);
+#elif defined(_WIN32)
+        lan_gateway_mac(s->nets,s->gateway_mac);
+#endif
+    }
     if (disabled || !count || (s->fd<0 && !lan_open(s,LAN_PORT))) {
         if (s->dirty) lan_report(c,s,path);
         s->dirty=0;
         return;
-    }
-    if (count==1 && changed && lan_valid_subnet(s->nets)) {
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
-        lan_identity identity=wifi_identity(s,s->nets,gnb_timestamp_usec());
-        if (identity.mask) memcpy(s->gateway_mac,identity.gateway,6);
-#elif defined(_WIN32) || defined(__APPLE__)
-        lan_gateway_mac(s->nets,s->gateway_mac);
-#endif
     }
     int regular=!lan_fresh(s->announce,now,5);
     s->entering=!s->announce;

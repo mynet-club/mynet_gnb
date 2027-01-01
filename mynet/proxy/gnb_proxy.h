@@ -91,6 +91,8 @@ gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *gnb_core, uint32_t src_ip,
 int gnb_proxy_enabled(void);
 /* client/both 才做准出选路；server 只放行，不选 exit */
 int gnb_proxy_is_client(void);
+#define GNB_PROXY_EXIT_READY_API 1
+int gnb_proxy_exit_ready(gnb_core_t *core, gnb_uuid_t id);
 /* 准入侧是否允许目的未登记的流量进入 tun。 */
 int gnb_proxy_ingress_open(void);
 

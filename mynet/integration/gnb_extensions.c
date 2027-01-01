@@ -19,6 +19,7 @@ void gnb_proxy_cfg_reload_if_changed(gnb_core_t *core) { (void)core; }
 gnb_proxy_cfg_t *gnb_proxy_cfg_active(void) { return NULL; }
 int gnb_proxy_enabled(void) { return 0; }
 int gnb_proxy_is_client(void) { return 0; }
+int gnb_proxy_exit_ready(gnb_core_t *core, gnb_uuid_t id) { (void)core; (void)id; return 0; }
 int gnb_proxy_ingress_open(void) { return 0; }
 int gnb_proxy_probe_ids(gnb_uuid_t ids[GNB_PROXY_PROBE_CAP]) { (void)ids; return 0; }
 gnb_node_t *gnb_proxy_pick_syn(gnb_core_t *core, uint32_t src, uint32_t dst,
@@ -36,7 +37,7 @@ gnb_node_t *gnb_proxy_pick_flow(gnb_core_t *core, uint32_t src, uint32_t dst,
 #endif
 
 int gnb_extensions_allow_relay(gnb_core_t *core, uint64_t peer) {
-#ifdef GNB_ANDROID_BUILD
+#if defined(GNB_ANDROID_BUILD) || defined(GNB_IOS_BUILD)
     /* Mobile NAT can suppress direct PONG. Only native paths may fall back. */
     if (!core || gnb_utc_action(core, peer) != GNB_UTC_NATIVE) return 0;
     return core->select_fwd_node ||

@@ -73,6 +73,9 @@ gnb_pf_t* gnb_find_pf_mod_by_name(const char *name);
 
 #ifdef __ANDROID__
 #include "gnb_android_poll.h"
+#ifdef MYNET_ANDROID_RX_STATS
+extern void mynet_rx_observe(int valid, int ipframe);
+#endif
 #include <sys/eventfd.h>
 #endif
 
@@ -497,6 +500,12 @@ skip_tun:
             break;
     }
 
+#ifdef MYNET_ANDROID_RX_STATS
+    if (n_recv > 0) {
+        int valid = n_recv >= GNB_PAYLOAD16_HEAD_SIZE && gnb_frame_valid(inet_payload, (size_t)n_recv);
+        mynet_rx_observe(valid, valid && inet_payload->type == GNB_PAYLOAD_TYPE_IPFRAME);
+    }
+#endif
     if ( n_recv < GNB_PAYLOAD16_HEAD_SIZE ||
          !gnb_frame_valid(inet_payload, (size_t)n_recv) ) {
         goto finish;

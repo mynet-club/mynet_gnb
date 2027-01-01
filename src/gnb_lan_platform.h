@@ -314,15 +314,17 @@ static void lan_gateway_mac(const lan_net *net,unsigned char out[6]) {
 }
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
+#include <errno.h>
 /* Darwin IPv4 route dump, version 5. Use only the default route on the
  * selected interface and an exact AF_LINK host record on that interface. */
-static void lan_gateway_mac(const lan_net *net,unsigned char out[6]) {
+static int lan_gateway_mac(const lan_net *net,unsigned char out[6],uint32_t *router) {
     int mib[]={CTL_NET,PF_ROUTE,0,AF_INET,NET_RT_DUMP,0};
     size_t len=0;
-    if (sysctl(mib,6,NULL,&len,NULL,0) || !len || len>1024*1024) return;
+    if (sysctl(mib,6,NULL,&len,NULL,0)) return errno;
+    if (!len || len>1024*1024) return -3;
     unsigned char *data=malloc(len);
-    if (!data) return;
-    if (sysctl(mib,6,data,&len,NULL,0)) { free(data); return; }
+    if (!data) return ENOMEM;
+    if (sysctl(mib,6,data,&len,NULL,0)) { int e=errno; free(data); return e; }
     uint32_t gateway=0;
     unsigned char mac[6]={0};
     for (int pass=0;pass<2;pass++) {
@@ -356,10 +358,12 @@ static void lan_gateway_mac(const lan_net *net,unsigned char out[6]) {
             }
         }
     }
+    *router=ntohl(gateway);
     if (lan_mac_ok(mac) && ntohl(gateway)!=net->ip && !((ntohl(gateway)^net->ip)&net->mask))
         memcpy(out,mac,6);
 done:
     free(data);
+    return lan_mac_ok(out)?0:*router?-2:-1;
 }
 #endif
 

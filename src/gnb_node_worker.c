@@ -89,15 +89,40 @@ uint64_t gnb_ios_lan_verified_at(gnb_core_t *c, size_t i) {
     return stamp;
 }
 
-uint64_t gnb_ios_endpoint_verified_at(gnb_core_t *c, size_t i, struct sockaddr_in endpoint) {
+uint64_t gnb_ios_endpoint_session(gnb_core_t *c, size_t i, struct sockaddr_in endpoint, int *session, int *gateway_status) {
+    *session=0;
+    *gateway_status=-4;
     if (!c || !c->node_worker || !c->node_worker->ctx || i>=c->ctl_block->node_zone->node_num) return 0;
     lan_state *s=((node_worker_ctx_t *)c->node_worker->ctx)->lan;
-    if (!s || !s->marks) return 0;
+    if (!s || !s->marks || !lan_allowed(c,&c->ctl_block->node_zone->node[i])) return 0;
     pthread_mutex_lock(&ios_display_lock);
+    *gateway_status=__atomic_load_n(&s->gateway_status,__ATOMIC_RELAXED);
     struct sockaddr_in verified=s->marks[i].endpoint;
     uint64_t stamp=s->marks[i].confirmed;
+#ifdef GNB_LAN_SESSION
+    uint64_t current=lan_session_at(s->peers[i].session,ntohl(endpoint.sin_addr.s_addr),
+        ntohs(endpoint.sin_port),gnb_timestamp_usec(),GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL);
+    lan_session evidence=s->peers[i].session;
+    if (evidence.match<0) stamp=0;
+    *session=evidence.match<0 ? -1 : evidence.received ?
+        (evidence.peer!=ntohl(endpoint.sin_addr.s_addr) ? -7 :
+         !lan_session_at(evidence,evidence.peer,ntohs(endpoint.sin_port),evidence.received,0) ? -2 : -8) :
+        evidence.match ? -3 : evidence.registered ?
+        (evidence.source==ntohl(endpoint.sin_addr.s_addr) ? -4 : -5) : -6;
+    if (current) {
+        *session=1;
+        pthread_mutex_unlock(&ios_display_lock);
+        return current/1000000;
+    }
+#endif
     pthread_mutex_unlock(&ios_display_lock);
+    if (!lan_fresh(stamp,c->now_time_sec,6)) return 0;
     return verified.sin_addr.s_addr==endpoint.sin_addr.s_addr && verified.sin_port==endpoint.sin_port ? stamp : 0;
+}
+
+uint64_t gnb_ios_endpoint_verified_at(gnb_core_t *c, size_t i, struct sockaddr_in endpoint) {
+    int session,status;
+    return gnb_ios_endpoint_session(c,i,endpoint,&session,&status);
 }
 #endif
 
@@ -179,7 +204,19 @@ int gnb_android_wifi_proven(gnb_core_t *c, size_t i, uint32_t local, uint32_t ga
         i>=c->ctl_block->node_zone->node_num) return 0;
     lan_state *s=((node_worker_ctx_t *)c->node_worker->ctx)->lan;
     if (!s) return 0;
+    if (!lan_allowed(c,&c->ctl_block->node_zone->node[i])) return 0;
     pthread_mutex_lock(&wifi_proof_lock);
+    lan_session session=s->peers[i].session;
+    if (session.match<0) {
+        pthread_mutex_unlock(&wifi_proof_lock);
+        return 0;
+    }
+    if (!s->network_changed && local && local==session.local && gateway &&
+        lan_session_endpoint(session,peer,gateway) &&
+        lan_session_at(session,peer,port,gnb_timestamp_usec(),GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL)) {
+        pthread_mutex_unlock(&wifi_proof_lock);
+        return 1;
+    }
     gnb_wifi_proof proof=s->network_changed?(gnb_wifi_proof){0}:s->peers[i].display;
     pthread_mutex_unlock(&wifi_proof_lock);
     uint64_t now=gnb_timestamp_usec();
@@ -195,6 +232,10 @@ int gnb_android_wifi_proven(gnb_core_t *c, size_t i, uint32_t local, uint32_t ga
             tail,(unsigned)port,(unsigned)proof.port,
             proof.last_beacon?(long long)((now-proof.last_beacon)/1000):-1LL,
             proof.pong?(long long)((now-proof.pong)/1000):-1LL);
+        __android_log_print(ANDROID_LOG_INFO,"WifiProof",
+            "peer=%u site=%d registered=%d source_match=%d entry_match=%d ports=%u",
+            tail,session.match,!!session.registered,session.source==peer,
+            session.entry && session.entry==session.since,session.count);
         last[tail]=now;
         WIFI_TRACE(node,!local || !gateway?"missing-wifi":!proof.first_beacon?"no-beacon":
             proof.local!=local?"local-mismatch":proof.peer!=peer?"endpoint-mismatch":
@@ -384,13 +425,13 @@ static void wifi_check_local(gnb_core_t *c, node_worker_ctx_t *ctx, gnb_node_t *
     unsigned idx=n->socket4_idx;
     uint32_t ip=ntohl(dst.sin_addr.s_addr);
     uint16_t port=ntohs(dst.sin_port);
-    if (!ip || !port || p->onehop.peer==ip || idx>=c->conf->udp4_socket_num ||
+    if (!ip || !port || (p->onehop.peer==ip && p->onehop.confirmed) || idx>=c->conf->udp4_socket_num ||
         dst.sin_family!=AF_INET || !lan_allowed(c,n) ||
         gnb_determine_subnet4(dst.sin_addr,c->local_node->tun_addr4,c->local_node->tun_netmask_addr4)) return;
     uint64_t now=gnb_timestamp_usec();
     pthread_mutex_lock(&wifi_proof_lock);
     uint32_t local=s->wifi_local, gateway=s->wifi_gateway;
-    int eligible=!p->member.id && !s->network_changed && local && gateway &&
+    int eligible=!p->member.id && !p->session.match && !s->network_changed && local && gateway &&
         now>=s->wifi_observed && now-s->wifi_observed<=15000000;
     pthread_mutex_unlock(&wifi_proof_lock);
     if (!eligible || ip==local || ip==gateway || !lan_onehop_due(&p->onehop,now)) return;
@@ -423,6 +464,7 @@ static void wifi_refresh_locked(gnb_core_t *c, gnb_node_t *n, lan_peer *p, uint6
     unsigned idx=n->socket4_idx;
     uint32_t ip=ntohl(dst.sin_addr.s_addr);
     uint16_t port=ntohs(dst.sin_port);
+    if (lan_session_at(p->session,ip,port,now,GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL)) return;
     if (idx<c->conf->udp4_socket_num && !c->conf->lite_mode && lan_allowed(c,n) &&
         (n->udp_addr_status&GNB_NODE_STATUS_IPV4_PONG) && n->addr4_ping_latency_usec &&
         lan_fresh(n->addr4_update_ts_sec,ctx->now_time_sec,GNB_NODE_UPDATE_INTERVAL_SEC) &&
@@ -471,6 +513,12 @@ static int lan_probe_beacon(gnb_core_t *c, gnb_node_t *n, struct sockaddr_in dst
     int current=n->udp_sockaddr4.sin_addr.s_addr==dst.sin_addr.s_addr &&
         (n->udp_addr_status&GNB_NODE_STATUS_IPV4_PONG) &&
         lan_fresh(n->addr4_update_ts_sec,ctx->now_time_sec,GNB_NODE_UPDATE_INTERVAL_SEC);
+#ifdef GNB_LAN_SESSION
+    if (current && ctx->lan) {
+        lan_peer *p=&ctx->lan->peers[n-c->ctl_block->node_zone->node];
+        if (lan_session_needs_ping(&p->session,ntohl(dst.sin_addr.s_addr))) current=0;
+    }
+#endif
     int result=current ? -1 : 0;
 #ifdef GNB_OPENWRT_BUILD
     if (!current && lan_candidate_allowed(c,n,dst)) {
@@ -650,16 +698,19 @@ static void confirm_new_ordinary(gnb_core_t *c) {
 }
 #endif
 
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+#ifdef GNB_LAN_SESSION
 static void wifi_peer_event(gnb_core_t *c,lan_state *s,gnb_node_t *n,const unsigned char *attachment,uint64_t sent) {
     if (!s || c->conf->lite_mode) return;
     uint64_t since=lan_change(attachment,gnb_ntohll(sent),gnb_timestamp_usec());
     if (!since || !lan_allowed(c,n)) return;
     unsigned char site[16];
-    int same=!memcmp(attachment+140,"NET1",4) && lan_site(s,n,sent,site) &&
-        !memcmp(site,attachment+144,16);
+    int same=0;
+    if (!memcmp(attachment+140,"NET1",4) && lan_site(s,n,sent,site))
+        same=memcmp(site,attachment+144,16) ? -1 : 1;
     lan_peer *p=&s->peers[n-c->ctl_block->node_zone->node];
-    pthread_mutex_lock(&wifi_proof_lock);
+    pthread_mutex_lock(&LAN_SESSION_LOCK);
+    lan_session_event(&p->session,since,gnb_ntohll(sent),same);
+#ifdef __ANDROID__
     if (gnb_wifi_moved(&p->member,since)) {
         p->notice=(gnb_wifi_notice){0};
         p->display=(gnb_wifi_proof){0};
@@ -669,13 +720,14 @@ static void wifi_peer_event(gnb_core_t *c,lan_state *s,gnb_node_t *n,const unsig
         p->verified_beacon=0;
         WIFI_TRACE(n,"peer-network-change");
     }
-    if (same && !s->network_changed && s->network_handle && s->wifi_gateway &&
+    if (same==1 && !s->network_changed && s->network_handle && s->wifi_gateway &&
         s->wifi_local==s->nets[0].ip && since==p->member.since &&
         gnb_ntohll(sent)>p->member.stamp) {
         if (!p->member.id) WIFI_TRACE(n,"signed-site-match");
         gnb_wifi_register(&p->member,n->uuid64,gnb_ntohll(sent));
     }
-    pthread_mutex_unlock(&wifi_proof_lock);
+#endif
+    pthread_mutex_unlock(&LAN_SESSION_LOCK);
 }
 #endif
 
@@ -724,7 +776,7 @@ static void handle_ping_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         );
         return;
     }
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+#ifdef GNB_LAN_SESSION
     if (node_worker_in_data->payload_st.sub_type==PAYLOAD_SUB_TYPE_PING)
         wifi_peer_event(gnb_core,node_worker_ctx->lan,src_node,node_ping_frame->data.attachment,
             node_ping_frame->data.src_ts_usec);
@@ -886,10 +938,12 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
     }
     gnb_utc_action_t action = gnb_utc_action(gnb_core, src_uuid64);
     if (action == GNB_UTC_BLOCK) return;
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+#ifdef GNB_LAN_SESSION
     if (node_worker_in_data->payload_st.sub_type==PAYLOAD_SUB_TYPE_PONG)
         wifi_peer_event(gnb_core,node_worker_ctx->lan,src_node,node_pong_frame->data.attachment,
             node_pong_frame->data.src_ts_usec);
+#endif
+#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
     /* Only consume our own signed evidence replies. They do not feed the
      * ordinary endpoint, RTT, or reachability updates below. */
     if (node_worker_ctx->lan && dst_ts_usec &&
@@ -911,8 +965,17 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
                     lan_onehop_reply(&p->onehop,s->wifi_local,s->wifi_gateway,ip,
                         ntohs(node_addr->addr.in.sin_port),net->index,node_worker_in_data->socket_idx,
                         dst_ts_usec,rx);
-                if (ok && !s->network_changed) gnb_wifi_register(&p->member,src_node->uuid64,
-                    gnb_ntohll(node_pong_frame->data.src_ts_usec));
+                if (ok && !s->network_changed && !p->session.match) {
+                    uint64_t sent=gnb_ntohll(node_pong_frame->data.src_ts_usec);
+                    gnb_wifi_register(&p->member,src_node->uuid64,sent);
+                    /* The TTL-one challenge reached this exact selected socket.
+                     * Only the authenticated reply can bind it to the session. */
+                    if (!p->session.registered && sent && (sent>rx?sent-rx:rx-sent)<=5000000) {
+                        lan_session_register(&p->session,sent,ip,p->onehop.port,0,0);
+                        lan_session_pong(&p->session,sent,dst_ts_usec,rx,net->ip,ip,p->onehop.port,
+                            GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL);
+                    }
+                }
                 pthread_mutex_unlock(&wifi_proof_lock);
                 if (ok) WIFI_TRACE(src_node,"onehop-verified");
             }
@@ -930,6 +993,9 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
                     node_worker_in_data->socket_idx)) {
                 pthread_mutex_lock(&wifi_proof_lock);
                 gnb_wifi_pong(&p->display,p->refresh.peer,p->refresh.port,rx);
+                lan_session_pong(&p->session,gnb_ntohll(node_pong_frame->data.src_ts_usec),
+                    dst_ts_usec,rx,p->refresh.local,p->refresh.peer,p->refresh.port,
+                    GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL);
                 pthread_mutex_unlock(&wifi_proof_lock);
                 WIFI_TRACE(src_node,"refresh-pong");
             }
@@ -1026,6 +1092,23 @@ static void handle_pong_frame(gnb_core_t *gnb_core, gnb_worker_in_data_t *node_w
         src_node->addr4_update_ts_sec = node_worker_ctx->now_time_sec;
         if (dst_ts_usec && dst_ts_usec == src_node->ping_ts_usec && arrival >= dst_ts_usec &&
             node_worker_in_data->payload_st.sub_type == PAYLOAD_SUB_TYPE_PONG) {
+#ifdef GNB_LAN_SESSION
+            lan_state *ls=node_worker_ctx->lan;
+            uint32_t ip=ntohl(node_addr->addr.in.sin_addr.s_addr);
+            if (ls && ls->count==1 && !gnb_core->conf->lite_mode && lan_allowed(gnb_core,src_node) &&
+#if defined(__APPLE__) && defined(GNB_IOS_BUILD)
+                lan_session_endpoint(ls->peers[src_node-gnb_core->ctl_block->node_zone->node].session,ip,ls->router) &&
+#endif
+                dst_ts_usec>=ls->network_since && lan_subnet_match(ls,ip,ls->nets[0].index) &&
+                !gnb_cmp_sockaddr_in(&src_node->udp_sockaddr4,&node_addr->addr.in)) {
+                lan_peer *lp=&ls->peers[src_node-gnb_core->ctl_block->node_zone->node];
+                pthread_mutex_lock(&LAN_SESSION_LOCK);
+                lan_session_pong(&lp->session,gnb_ntohll(node_pong_frame->data.src_ts_usec),
+                    dst_ts_usec,arrival,ls->nets[0].ip,ip,ntohs(node_addr->addr.in.sin_port),
+                    GNB_NODE_UPDATE_INTERVAL_SEC*1000000ULL);
+                pthread_mutex_unlock(&LAN_SESSION_LOCK);
+            }
+#endif
 #if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
             if (action==GNB_UTC_NATIVE && !gnb_core->conf->lite_mode && node_worker_ctx->lan &&
                 arrival-dst_ts_usec<2000000) {
@@ -1212,7 +1295,7 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
             interval = GNB_NODE_SYNC_INTERVAL_TIME_SEC;
         if (node_worker_ctx->now_time_sec - node->ping_ts_sec >= interval)
             send_ping_frame(gnb_core, node);
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+#ifdef GNB_LAN_SESSION
         int had_path=node->udp_addr_status&(GNB_NODE_STATUS_IPV4_PONG|GNB_NODE_STATUS_IPV6_PONG);
 #endif
         if ( (node_worker_ctx->now_time_sec - node->addr4_update_ts_sec) > GNB_NODE_UPDATE_INTERVAL_SEC ) {
@@ -1229,16 +1312,21 @@ static void sync_node(gnb_worker_t *gnb_node_worker) {
                 node->udp_addr_status &= ~(GNB_NODE_STATUS_IPV6_PONG | GNB_NODE_STATUS_IPV6_PING);
             }
         }
-#if defined(__ANDROID__) && defined(GNB_LAN_HINTS)
+#ifdef GNB_LAN_SESSION
         if (had_path && node_worker_ctx->lan &&
             !(node->udp_addr_status&(GNB_NODE_STATUS_IPV4_PONG|GNB_NODE_STATUS_IPV6_PONG))) {
             lan_peer *p=&node_worker_ctx->lan->peers[node-gnb_core->ctl_block->node_zone->node];
-            pthread_mutex_lock(&wifi_proof_lock);
+            pthread_mutex_lock(&LAN_SESSION_LOCK);
+            p->session=(lan_session){.since=p->session.since,.sent=p->session.sent,
+                .challenge=p->session.challenge};
+#ifdef __ANDROID__
+            p->display=(gnb_wifi_proof){0};
             p->member.id=0;
             p->member.linked=0;
             p->onehop.peer=0;
             p->onehop.confirmed=0;
-            pthread_mutex_unlock(&wifi_proof_lock);
+#endif
+            pthread_mutex_unlock(&LAN_SESSION_LOCK);
         }
 #endif
         gnb_path_unlock(gnb_core->utc_policy);

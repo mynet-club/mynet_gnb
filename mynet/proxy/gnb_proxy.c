@@ -540,6 +540,10 @@ static int proxy_node_available(gnb_core_t *gnb_core, gnb_uuid_t uuid64, gnb_nod
 }
 
 /* ── 匹配（锁内快照） ─────────────────────────────────── */
+int gnb_proxy_exit_ready(gnb_core_t *core, gnb_uuid_t id) {
+    return core && gnb_proxy_is_client() && proxy_node_available(core, id, NULL);
+}
+
 static int match_target(const gnb_proxy_group_t *g, uint32_t dst_hostorder) {
     uint32_t d = htonl(dst_hostorder);
     int best = -1;
